@@ -1,0 +1,49 @@
+% LLaDA denoising passes and per-pass kernel costs (Figure 1)
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[font=\sffamily\footnotesize, >={Stealth[length=4pt]},
+  tok/.style={minimum width=0.9cm, minimum height=0.42cm, inner sep=0pt, rounded corners=1.5pt},
+  m/.style={tok, draw=black!60, dashed, text=black!60, font=\sffamily\scriptsize},
+  f/.style={tok, fill=lorange, text=white, font=\sffamily\footnotesize\bfseries},
+  d/.style={tok, draw=black, thick},
+  kb/.style={draw, thick, rounded corners=1.5pt, minimum width=1.45cm, minimum height=0.62cm, align=center, inner sep=1pt}]
+\node[anchor=west, font=\sffamily\footnotesize\bfseries] at (0,-0.00) {Start};
+\node[m] at (1.95,-0.00) {[mask]};
+\node[m] at (2.97,-0.00) {[mask]};
+\node[m] at (3.99,-0.00) {[mask]};
+\node[m] at (5.01,-0.00) {[mask]};
+\draw[->] (0.4,-0.17) -- (0.4,-0.50);
+\node[anchor=west, font=\sffamily\footnotesize\bfseries] at (0,-0.68) {Pass 1};
+\node[m] at (1.95,-0.68) {[mask]};
+\node[f] at (2.97,-0.68) {GPU};
+\node[m] at (3.99,-0.68) {[mask]};
+\node[f] at (5.01,-0.68) {fast};
+\draw[->] (0.4,-0.85) -- (0.4,-1.18);
+\node[anchor=west, font=\sffamily\footnotesize\bfseries] at (0,-1.36) {Pass 2};
+\node[m] at (1.95,-1.36) {[mask]};
+\node[d] at (2.97,-1.36) {GPU};
+\node[f] at (3.99,-1.36) {runs};
+\node[d] at (5.01,-1.36) {fast};
+\draw[->] (0.4,-1.53) -- (0.4,-1.86);
+\node[anchor=west, font=\sffamily\footnotesize\bfseries] at (0,-2.04) {Pass 3};
+\node[f] at (1.95,-2.04) {The};
+\node[d] at (2.97,-2.04) {GPU};
+\node[d] at (3.99,-2.04) {runs};
+\node[d] at (5.01,-2.04) {fast};
+\node[anchor=west, text=lorange, font=\sffamily\footnotesize\bfseries] at (0,0.55) {Each pass reruns the whole sequence};
+\node[f, minimum width=0.35cm] at (1.6,-2.6) {}; \node[anchor=west] at (1.85,-2.6) {filled this pass};
+\node[m, minimum width=0.35cm] at (4.55,-2.6) {}; \node[anchor=west] at (4.8,-2.6) {still masked};
+\node[kb] (mm) at (7.9,-0.2) {Matrix\\multiplies};
+\node[kb] (at) at (9.65,-0.2) {Attention};
+\node[kb, fill=lorange, draw=lorange, text=white] (sa) at (11.4,-0.2) {Choose\\positions};
+\draw[->] (mm) -- (at); \draw[->] (at) -- (sa);
+\node[below=2pt of mm] (pm) {74\% of a step}; \node[below=2pt of at] {3\%}; \node[below=2pt of sa, text=lorange, font=\sffamily\footnotesize\bfseries] {1\%};
+\node[draw, very thick, rounded corners=3pt, fit=(mm)(sa)(pm), inner sep=4pt, label={[font=\sffamily\footnotesize\bfseries]above:GPU kernels in each pass}] (kbox) {};
+\draw[->, thick] (5.95,-1.0) to[bend left=30] node[pos=0.55, above left=-2pt, font=\sffamily\scriptsize] {each pass} (kbox.west);
+\node[kb, draw=lorange] (p) at (7.9,-2.35) {Propose\\rewrite};
+\node[kb, draw=lorange] (c) at (9.65,-2.35) {Check\\correctness};
+\node[kb, draw=lorange] (k) at (11.4,-2.35) {Keep\\faster};
+\draw[->, lorange] (p) -- (c); \draw[->, lorange] (c) -- (k);
+\draw[->, lorange] (k.south) to[bend left=18] node[below=-1pt] {repeat} (p.south);
+\node[draw=lorange, very thick, rounded corners=3pt, fit=(p)(k), inner sep=4pt, label={[font=\sffamily\footnotesize\bfseries, text=lorange]above:LLM-guided kernel evolution}] (ebox) {};
+\draw[->, lorange, very thick] (ebox.east) to[bend right=45] node[right, text=lorange, align=left] {faster\\kernels} (kbox.east);
+\end{tikzpicture}}

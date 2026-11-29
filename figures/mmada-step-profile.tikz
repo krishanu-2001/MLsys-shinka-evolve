@@ -1,0 +1,19 @@
+% GPU time of one MMaDA-8B denoising step (Figure 2)
+\begin{tikzpicture}[font=\sffamily\tiny]
+\fill[pblue, draw=white, line width=0.6pt] (90.00:0.9) arc[start angle=90.00, end angle=-66.80, radius=0.9] -- (-66.80:0.52) arc[start angle=-66.80, end angle=90.00, radius=0.52] -- cycle;
+\fill[porange, draw=white, line width=0.6pt] (-66.80:0.9) arc[start angle=-66.80, end angle=-140.89, radius=0.9] -- (-140.89:0.52) arc[start angle=-140.89, end angle=-66.80, radius=0.52] -- cycle;
+\fill[pgreen, draw=white, line width=0.6pt] (-140.89:0.9) arc[start angle=-140.89, end angle=-183.33, radius=0.9] -- (-183.33:0.52) arc[start angle=-183.33, end angle=-140.89, radius=0.52] -- cycle;
+\fill[pyellow, draw=white, line width=0.6pt] (-183.33:0.9) arc[start angle=-183.33, end angle=-225.40, radius=0.9] -- (-225.40:0.52) arc[start angle=-225.40, end angle=-183.33, radius=0.52] -- cycle;
+\fill[ppink, draw=white, line width=0.6pt] (-225.40:0.9) arc[start angle=-225.40, end angle=-248.78, radius=0.9] -- (-248.78:0.52) arc[start angle=-248.78, end angle=-225.40, radius=0.52] -- cycle;
+\fill[ppurple, draw=white, line width=0.6pt] (-248.78:0.9) arc[start angle=-248.78, end angle=-263.89, radius=0.9] -- (-263.89:0.52) arc[start angle=-263.89, end angle=-248.78, radius=0.52] -- cycle;
+\fill[pgray, draw=white, line width=0.6pt] (-263.89:0.9) arc[start angle=-263.89, end angle=-270.00, radius=0.9] -- (-270.00:0.52) arc[start angle=-270.00, end angle=-263.89, radius=0.52] -- cycle;
+\node[font=\sffamily\scriptsize\bfseries] at (0,0.07) {77 ms};
+\node[text=black!60] at (0,-0.15) {per step};
+\fill[pblue] (1.15,0.60) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,0.66) {\makebox[0.55cm][r]{43.6\%}\ MLP (p4)};
+\fill[porange] (1.15,0.38) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,0.44) {\makebox[0.55cm][r]{20.6\%}\ QKV + out proj.\ (p7)};
+\fill[pgreen] (1.15,0.16) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,0.22) {\makebox[0.55cm][r]{11.8\%}\ RoPE + attention (p2)};
+\fill[pyellow] (1.15,-0.06) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,0.00) {\makebox[0.55cm][r]{11.7\%}\ Sampling (p1)};
+\fill[ppink] (1.15,-0.28) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,-0.22) {\makebox[0.55cm][r]{6.5\%}\ RMSNorm (p3)};
+\fill[ppurple] (1.15,-0.50) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,-0.44) {\makebox[0.55cm][r]{4.2\%}\ LM head};
+\fill[pgray] (1.15,-0.72) rectangle ++(0.14,0.12); \node[anchor=west] at (1.32,-0.66) {\makebox[0.55cm][r]{1.7\%}\ Other};
+\end{tikzpicture}

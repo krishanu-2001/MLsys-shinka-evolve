@@ -1,0 +1,41 @@
+% ShinkaEvolve outer loop and Triton autotuning inner loop (Figure 4)
+\resizebox{0.86\linewidth}{!}{%
+\begin{tikzpicture}[font=\sffamily\footnotesize, >={Stealth[length=4pt]},
+  box/.style={draw, thick, rounded corners=1.5pt, minimum width=2.9cm, minimum height=1.05cm, align=center, inner sep=2pt},
+  sub/.style={font=\sffamily\scriptsize, text=black!65},
+  lab/.style={font=\sffamily\scriptsize, text=black!70, align=center},
+  tool/.style={draw, fill=white, minimum width=2.4cm, minimum height=0.36cm, inner sep=1pt, font=\sffamily\scriptsize}]
+% row 1
+\node[box, fill=cyan!12]   (tri)  at (0,0)    {\textbf{Triton 3.6.0}\\[1pt]{\scriptsize\color{black!65}installed package}};
+\node[box, fill=green!12]  (task) at (3.6,0)  {\textbf{Task evaluator}\\[1pt]{\scriptsize\color{black!65}correctness + speed}};
+\node[box, fill=yellow!25] (seed) at (7.2,0)  {\textbf{Seed kernel} \quad 1$\times$\\[1pt]{\scriptsize\color{black!65}autotuned, gen 0}};
+\node[box, fill=green!8]   (best) at (10.8,0) {\textbf{Best kernel} \quad 2$\times$\\[1pt]{\scriptsize\color{black!65}best evolved program}};
+% row 2
+\node[box, fill=violet!12, minimum height=1.6cm, text depth=1.0cm] (skill) at (0,-2.25) {\textbf{Triton skill}};
+\node[tool] at (0,-2.3)  {triton\_doc(name)};
+\node[tool] at (0,-2.74) {triton\_example(topic)};
+\node[box, fill=orange!15] (llm)  at (3.6,-2.25)  {\textbf{LLM proposer}\\[1pt]{\scriptsize\color{black!65}diff / rewrite / crossover}};
+\node[box, fill=yellow!18] (samp) at (7.2,-2.25)  {\textbf{Sample parent}\\\textbf{\& context}};
+\node[box, fill=black!6]   (arch) at (10.8,-2.25) {\textbf{Feedback \&}\\\textbf{archive}};
+% row 3
+\node[box, fill=blue!10]   (off)  at (3.6,-4.5)  {\textbf{Offspring}\\\textbf{program}};
+\node[box, dashed]         (nov)  at (7.2,-4.5)  {\textbf{Novelty}\\\textbf{filter}};
+\node[box, fill=red!12, minimum height=1.75cm, minimum width=3.3cm, text depth=1.1cm] (eval) at (10.8,-4.5) {\textbf{Evaluate program}};
+\node[draw, fill=yellow!8, minimum width=2.9cm, minimum height=0.95cm, align=center, inner sep=1pt, font=\sffamily\scriptsize] at (10.8,-4.78)
+  {\textbf{Triton autotune} (inner loop)\\block sizes, warps, stages\\best config per input size};
+% edges
+\draw[->, thick] (tri) -- node[lab, fill=white] {docs +\\tutorials} (skill);
+\draw[<->, thick, densely dashed] (skill.east |- llm) -- node[lab, above] {tool\\calls} (llm.west);
+\draw[->, thick] (task) -- (llm);
+\draw[->, thick] (seed) -- node[lab, fill=white] {initial program} (samp);
+\draw[->, thick] (samp) -- (llm);
+\draw[->, thick] (arch) -- (samp);
+\draw[->, thick] (llm) -- (off);
+\draw[->, thick] (off) -- (nov);
+\draw[->, thick] (nov) -- (eval);
+\draw[->, thick, densely dotted] (nov) -- node[lab, right] {reject} (samp);
+\draw[->, thick] (eval) -- (arch);
+\draw[->, thick, densely dotted] (arch) -- node[lab, fill=white] {best} (best);
+\node[lab, font=\sffamily\footnotesize\itshape] at (5.4,-3.4) {outer loop:\\algorithm};
+\draw[->, thick, densely dotted] (tri.west) -- ++(-0.35,0) |- (8.4,-5.85) node[lab, above, pos=0.75] {same Triton compiles and autotunes the candidates} -| ([xshift=-0.9cm]eval.south);
+\end{tikzpicture}}
