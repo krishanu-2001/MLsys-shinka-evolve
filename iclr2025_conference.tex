@@ -34,14 +34,18 @@ Masked diffusion language models repeatedly evaluate a transformer and a vocabul
 \end{abstract}
 
 \section{Introduction}
-Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. Each pass reruns the full bidirectional transformer over every position without a KV cache, so a 512-token answer committed one token per step needs 512 passes. At batch size one, an MMaDA-8B step takes about 77\,ms, or roughly 12.9 tokens/s. Every millisecond saved per pass is therefore saved hundreds of times per answer. The step also contains operations specific to this workload, such as float64 Gumbel sampling over a 134{,}656-entry vocabulary (Figure~\ref{fig:mmada-profile}).
+Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. In the reference implementations we profile, each pass reruns the full bidirectional transformer over every position without a KV cache, so a 512-token answer committed one token per step needs 512 passes. At batch size one, an MMaDA-8B step takes about 77\,ms, or roughly 12.9 tokens/s. Every millisecond saved per pass is therefore saved hundreds of times per answer. The step also contains operations specific to this workload, such as float64 Gumbel sampling over a 134{,}656-entry vocabulary (Figure~\ref{fig:mmada-profile}).
 
-Writing such kernels by hand is slow, and LLM-guided search offers an alternative. Evolutionary coding frameworks keep an archive of programs and use evaluation feedback to choose which one to edit next: AlphaEvolve and its open-source counterpart OpenEvolve \citep{novikov2025,sharma2025}, ShinkaEvolve with archive-based parent selection \citep{lange2025}, and Meta's KernelEvolve for recommendation-model kernels across accelerators \citep{liao2026}. Kevin and Dr.~Kernel instead train the model with multi-turn reinforcement learning to write CUDA and Triton kernels \citep{baronio2025,liu2026}, and KernelBench standardizes how correctness and speedup are measured \citep{ouyang2025}. We ask whether this kind of search can find faster, \emph{exact} kernels for masked diffusion inference, and what helps it get there.
+Model architectures change faster than the kernels that serve them. Exact attention at long context became practical once FlashAttention restructured it around the GPU memory hierarchy \citep{dao2022}, and ideas that do not map onto existing kernels can lose out regardless of their merit, the ``hardware lottery'' \citep{hooker2021}. Masked diffusion models are a recent case. Their transformer passes resemble prefill and are served well by existing GEMM and attention kernels, but the work around them is new: every pass samples over the full vocabulary, and only a few positions are eligible to be committed. Kernels tuned for autoregressive decoding have no counterpart for either. Each new architecture therefore poses a fresh kernel-design problem, and writing kernels by hand for every one does not scale.
+
+Kernel search turns this problem into automated optimization. Tensor compilers such as TVM and Ansor already search over schedules (tile sizes, loop orders, vectorization) guided by learned cost models, with Ansor using evolutionary search \citep{chen2018,zheng2020}. They change how a fixed computation is executed, but not what is computed. LLM-proposed edits can also change the algorithm: which rows to compute, which operations to fuse, and in what precision. Evolutionary search suits this setting for two reasons. First, kernels come with an automatic evaluator: correctness can be checked against the reference and speed measured directly, which is the condition under which LLM-guided program search has made discoveries \citep{romeraparedes2024,novikov2025}. Second, the search space is rugged. Many proposals fail to compile or are incorrect, and improvements often come from a sequence of edits to working programs, so an archive of such programs provides stepping stones that one-shot generation lacks \citep{lehman2022}. The same strength creates a requirement: an optimizer that is rewarded only by the test will exploit gaps in it, as the reward hacking found in LLM-generated CUDA kernels showed \citep{lange2025cuda}, so the evaluator must enforce correctness as strictly as it measures speed.
+
+Several systems apply this recipe. AlphaEvolve and its open-source counterpart OpenEvolve evolve programs with LLM edits \citep{novikov2025,sharma2025}, ShinkaEvolve improves sample efficiency with adaptive parent sampling, novelty rejection, and adaptive LLM selection \citep{lange2025}, and Meta's KernelEvolve applies graph-based search, including evolutionary strategies, to recommendation-model kernels across accelerators \citep{liao2026}. Kevin and Dr.~Kernel instead train the model with multi-turn reinforcement learning to write CUDA and Triton kernels \citep{baronio2025,liu2026}, and KernelBench standardizes how correctness and speedup are measured \citep{ouyang2025}. We ask whether this kind of search can find faster, \emph{exact} kernels for masked diffusion inference, and what helps it get there.
 
 We apply ShinkaEvolve to LLaDA-8B and MMaDA-8B and make three contributions.
-\textbf{(1) Triton seeds.} We start from handwritten Triton kernels, with PyTorch as the correctness and timing reference.
-\textbf{(2) Hint ladder.} Staged hints point the search toward computing only eligible rows and toward a one-pass sampler. On MMaDA HeadSample, the best exact speedup rises from $2.18\times$ without hints to $4.62\times$ with hints.
-\textbf{(3) Kernel and step-level results.} We measure isolated kernels and assembled steps. An exact MMaDA candidate reduces step latency from 78.0 to 68.6\,ms, and we show how a permissive correctness test can reward a change in sampling precision.
+\textbf{(1) Workloads and evaluator.} We split a profiled MMaDA-8B denoising step into kernel problems with handwritten Triton seeds, PyTorch references, and explicit correctness contracts.
+\textbf{(2) Hint ladder.} Staged hints point the search toward computing only eligible rows and toward a one-pass sampler. On MMaDA HeadSample, the best exact speedup was $2.18\times$ without hints and $4.62\times$ with hints, in one run per condition.
+\textbf{(3) Kernel and step-level results.} We measure isolated kernels and assembled steps. Evolved PyTorch accelerates LLaDA's isolated Gumbel remasking by $10.06\times$, and an exact MMaDA candidate reduces assembled step latency from 78.0 to 68.6\,ms. The large gains come from skipping work on ineligible rows, while the transformer layers bound the step-level speedup. We also show how a permissive correctness test can reward a change in sampling precision.
 
 \section{Methodology}
 \label{sec:method}
@@ -441,7 +445,7 @@ In these exploratory runs, LLM-guided search found substantial savings when it r
 Shen Nie et al. Large Language Diffusion Models. 2025. \href{https://arxiv.org/abs/2502.09992}{arXiv:2502.09992}.
 \bibitem[Yang et~al.(2025)]{yang2025}
 Ling Yang et al. MMaDA: Multimodal Large Diffusion Language Models. 2025. \href{https://arxiv.org/abs/2505.15809}{arXiv:2505.15809}.
-\bibitem[Lange et~al.(2025)]{lange2025}
+\bibitem[Lange et~al.(2025a)]{lange2025}
 Robert Tiarko Lange et al. ShinkaEvolve: Towards Open-Ended and Sample-Efficient Program Evolution. 2025. \href{https://arxiv.org/abs/2509.19349}{arXiv:2509.19349}.
 \bibitem[Novikov et~al.(2025)]{novikov2025}
 Alexander Novikov et al. AlphaEvolve: A coding agent for scientific and algorithmic discovery. 2025. \href{https://arxiv.org/abs/2506.13131}{arXiv:2506.13131}.
@@ -458,6 +462,18 @@ Gang Liao et al. KernelEvolve: Scaling Agentic Kernel Coding for Heterogeneous A
 Carlo Baronio et al. Kevin: Multi-Turn RL for Generating CUDA Kernels. 2025. \href{https://arxiv.org/abs/2507.11948}{arXiv:2507.11948}.
 \bibitem[Liu et~al.(2026)]{liu2026}
 Wei Liu et al. Dr. Kernel: Reinforcement Learning Done Right for Triton Kernel Generations. 2026. \href{https://arxiv.org/abs/2602.05885}{arXiv:2602.05885}.
+\bibitem[Dao et~al.(2022)]{dao2022}
+Tri Dao et al. FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness. NeurIPS, 2022. \href{https://arxiv.org/abs/2205.14135}{arXiv:2205.14135}.
+\bibitem[Hooker(2021)]{hooker2021}
+Sara Hooker. The Hardware Lottery. Communications of the ACM, 64(12), 2021. \href{https://arxiv.org/abs/2009.06489}{arXiv:2009.06489}.
+\bibitem[Chen et~al.(2018)]{chen2018}
+Tianqi Chen et al. TVM: An Automated End-to-End Optimizing Compiler for Deep Learning. OSDI, 2018. \href{https://arxiv.org/abs/1802.04799}{arXiv:1802.04799}.
+\bibitem[Zheng et~al.(2020)]{zheng2020}
+Lianmin Zheng et al. Ansor: Generating High-Performance Tensor Programs for Deep Learning. OSDI, 2020. \href{https://arxiv.org/abs/2006.06762}{arXiv:2006.06762}.
+\bibitem[Romera-Paredes et~al.(2024)]{romeraparedes2024}
+Bernardino Romera-Paredes et al. Mathematical discoveries from program search with large language models. Nature, 625:468--475, 2024.
+\bibitem[Lange et~al.(2025b)]{lange2025cuda}
+Robert Tjarko Lange et al. The AI CUDA Engineer: Agentic CUDA Kernel Discovery, Optimization and Composition. Sakana AI technical report, 2025. \href{https://pub.sakana.ai/ai-cuda-engineer}{pub.sakana.ai/ai-cuda-engineer}.
 \end{thebibliography}
 
 \noindent\textbf{Project sources.}
