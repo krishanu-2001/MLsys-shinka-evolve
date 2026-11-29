@@ -1,414 +1,248 @@
-
-\documentclass{article} % For LaTeX2e
+\documentclass{article}
 \usepackage{iclr2025_conference,times}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url,graphicx}
 
-% Optional math commands from https://github.com/goodfeli/dlbook_notation.
-\input{math_commands.tex}
+\makeatletter
+\newenvironment{methodfigure}
+  {\par\smallskip\noindent\begin{minipage}{\linewidth}\centering\def\@captype{figure}}
+  {\end{minipage}\par\smallskip}
+\makeatother
 
-\usepackage{hyperref}
-\usepackage{url}
-
-
-\title{Formatting Instructions for ICLR 2025 \\ Conference Submissions}
-
-% Authors must not appear in the submitted version. They should be hidden
-% as long as the \iclrfinalcopy macro remains commented out below.
-% Non-anonymous submissions will be rejected without review.
-
-\author{Antiquus S.~Hippocampus, Natalia Cerebro \& Amelie P. Amygdale \thanks{ Use footnote for providing further information
-about author (webpage, alternative address)---\emph{not} for acknowledging
-funding agencies.  Funding acknowledgements go at the end of the paper.} \\
-Department of Computer Science\\
-Cranberry-Lemon University\\
-Pittsburgh, PA 15213, USA \\
-\texttt{\{hippo,brain,jen\}@cs.cranberry-lemon.edu} \\
-\And
-Ji Q. Ren \& Yevgeny LeNet \\
-Department of Computational Neuroscience \\
-University of the Witwatersrand \\
-Joburg, South Africa \\
-\texttt{\{robot,net\}@wits.ac.za} \\
-\AND
-Coauthor \\
-Affiliation \\
-Address \\
-\texttt{email}
-}
-
-% The \author macro works with any number of authors. There are two commands
-% used to separate the names and addresses of multiple authors: \And and \AND.
-%
-% Using \And between authors leaves it to \LaTeX{} to determine where to break
-% the lines. Using \AND forces a linebreak at that point. So, if \LaTeX{}
-% puts 3 of 4 authors names on the first line, and the last on the second
-% line, try using \AND instead of \And before the third author name.
-
-\newcommand{\fix}{\marginpar{FIX}}
-\newcommand{\new}{\marginpar{NEW}}
-
-%\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
+\title{Evolving GPU Kernels for Masked Diffusion Language Models}
+\author{Lakshmi Snigdha Paladugula \and Krishanu Saini \and Dorcas Wong}
+\iclrfinalcopy
 \begin{document}
-
-
 \maketitle
-
+\pagestyle{plain}
+\thispagestyle{plain}
+\raggedbottom
 \begin{abstract}
-The abstract paragraph should be indented 1/2~inch (3~picas) on both left and
-right-hand margins. Use 10~point type, with a vertical spacing of 11~points.
-The word \textsc{Abstract} must be centered, in small caps, and in point size 12. Two
-line spaces precede the abstract. The abstract must be limited to one
-paragraph.
+Masked diffusion language models repeatedly evaluate a transformer and a vocabulary head during generation. We report exploratory ShinkaEvolve runs for LLaDA-8B and MMaDA-8B on NVIDIA A100-40GB GPUs. On LLaDA, evolved PyTorch code accelerates isolated Gumbel remasking by $10.06\times$ over the PyTorch reference. The best assembled step takes 53.5 ms versus 71.1 ms for the original reference, 56.7 ms for a block-restricted compiled baseline, and 54.2 ms for the PyTorch seed. On MMaDA, a search with algorithmic hints reaches a reported exact $4.62\times$ on the isolated head and sampler, and an assembled exact variant reduces one step from 78.0 to 68.6 ms. The large kernel gains come from eliminating computation on ineligible rows. Transformer layers limit their impact on total latency, and the MMaDA runs show how a permissive correctness test can reward a change in sampling precision.
 \end{abstract}
 
-\section{Submission of conference papers to ICLR 2025}
+\section{Introduction}
+Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. A pass can commit multiple tokens, and the eager PyTorch reference we profile reruns the full bidirectional transformer over all positions without a KV cache. A 512-token answer can require 512 passes when committing one token per step. At batch size one on an A100, an MMaDA-8B step takes about 77 ms, or roughly 12.9 tokens/s at that schedule. Float64 Gumbel sampling over a 134{,}656-entry vocabulary is one of the operations specific to this workload (Figure~\ref{fig:mmada-profile}). We ask whether LLM-guided evolutionary search can find faster, exact kernels for masked diffusion inference.
 
-ICLR requires electronic submissions, processed by
-\url{https://openreview.net/}. See ICLR's website for more instructions.
+Evolutionary coding frameworks maintain a collection of programs and use evaluation feedback to select candidates for further edits. OpenEvolve is an open-source implementation of the AlphaEvolve approach \citep{sharma2025,novikov2025}. ShinkaEvolve uses archive-based parent selection to guide successive LLM edits \citep{lange2025}. Meta's KernelEvolve applies graph-based search, including evolutionary strategies, to optimize recommendation-model kernels across accelerators \citep{liao2026}.
 
-If your paper is ultimately accepted, the statement {\tt
-  {\textbackslash}iclrfinalcopy} should be inserted to adjust the
-format to the camera ready requirements.
+Kevin and Dr. Kernel train LLMs with multi-turn reinforcement learning to generate CUDA and Triton kernels, respectively \citep{baronio2025,liu2026}. KernelBench provides PyTorch workloads for measuring correctness and speedup \citep{ouyang2025}.
 
-The format for the submissions is a variant of the NeurIPS format.
-Please read carefully the instructions below, and follow them
-faithfully.
+We use ShinkaEvolve to test LLM kernel proposals on LLaDA-8B and MMaDA-8B on an A100. For MMaDA's head and sampler, we compare search with and without hints.
 
-\subsection{Style}
+We make three contributions. \textbf{(1) Triton seeds.} We start from handwritten Triton kernels and use PyTorch as the correctness and timing reference. \textbf{(2) Hint ladder.} Staged hints target eligible rows and a one-pass sampler. On MMaDA HeadSample, the best observed exact speedups are $2.18\times$ without hints and $4.62\times$ with hints. \textbf{(3) Kernel and assembled results.} We measure isolated kernels and full steps. An exact MMaDA candidate reduces step latency from 78.0 to 68.6 ms.
 
-Papers to be submitted to ICLR 2025 must be prepared according to the
-instructions presented here.
+\section{Methodology}
+\subsection{Problem Setting}
+Given a reference operation and a seed implementation, the search seeks a GPU kernel that preserves the reference behavior and reduces latency on the target workloads. We evaluate isolated kernels and measure selected candidates inside a full denoising step. The formal definition of the objective and correctness constraints will be added in a later revision.
 
-%% Please note that we have introduced automatic line number generation
-%% into the style file for \LaTeXe. This is to help reviewers
-%% refer to specific lines of the paper when they make their comments. Please do
-%% NOT refer to these line numbers in your paper as they will be removed from the
-%% style file for the final version of accepted papers.
+\paragraph{Research questions and study design.}
+The reported runs are exploratory. We use them to identify hypotheses and failure modes. The following controlled experiments are proposed. We would fix the workloads, evaluator, and analysis before running them, and report individual runs as well as paired differences across independent search seeds.
 
-Authors are required to use the ICLR \LaTeX{} style files obtainable at the
-ICLR website. Please make sure you use the current files and
-not previous versions. Tweaking the style files may be grounds for rejection.
+\paragraph{RQ1. Does the hint ladder help smaller LLMs discover exact optimizations?}
+The exploratory GPT-5.4 mini runs reached $4.62\times$ with hints and $2.18\times$ without hints. For Qwen3-14B, 47 of 49 hinted proposals attempted eligible-row compaction, versus 0 of 49 without hints. To test the effect on smaller models, run paired hints-on and hints-off HeadSample searches for Qwen3-14B and Qwen3.5-9B, using the same starting kernel, generation and token budgets, and evaluator for each pair. Use independent paired search seeds, with the number of runs set from pilot variability and the desired precision. Treat the search run as the unit of analysis. The primary outcomes are best exact speedup at a fixed budget and the fraction of runs that produce a correct eligible-row implementation. Track the generation of the first correct implementation and the fraction of proposals that attempt the idea as secondary outcomes. The hints-off prompts should receive the same general evaluation feedback.
 
-\subsection{Retrieval of style files}
+\paragraph{RQ2. Which interventions help smaller models write Triton?}
+Test thinking mode, a version-matched Triton API list in the prompt, documentation lookup tools, and compiler shape traces. Begin with a baseline that disables all four. Add each intervention separately to estimate its individual effect, then test the full pipeline and remove one intervention at a time to check whether it still matters when the others are present. Keep the proposer checkpoint, seed kernels, candidate budget, evaluator, and hint setting fixed. Report compilation and correctness rates, successful repairs after compiler failures, best exact speedup, and token or wall-clock cost. Record token use separately so that any gain from thinking can be interpreted alongside its additional cost.
 
-The style files for ICLR and other conference information are available online at:
-\begin{center}
-   \url{http://www.iclr.cc/}
-\end{center}
-The file \verb+iclr2025_conference.pdf+ contains these
-instructions and illustrates the
-various formatting requirements your ICLR paper must satisfy.
-Submissions must be made using \LaTeX{} and the style files
-\verb+iclr2025_conference.sty+ and \verb+iclr2025_conference.bst+ (to be used with \LaTeX{}2e). The file
-\verb+iclr2025_conference.tex+ may be used as a ``shell'' for writing your paper. All you
-have to do is replace the author, title, abstract, and text of the paper with
-your own.
+\paragraph{RQ3. Which checks prevent misleading search scores?}
+Replay a fixed panel of reference, valid evolved, and known failure-case candidates under the original and strengthened evaluators. To isolate interference, retime each candidate and its paired reference with vLLM sharing the evaluation GPU and with the GPU reserved for evaluation. Randomize condition order and compare ranking changes and timing variation across repeated measurements. To test numerical integrity, audit the Gumbel arithmetic and compare outputs using shared noise on held-out shapes and temperatures, including cases near sampling decision boundaries. To detect wrappers, profile how much measured GPU work comes from candidate kernels and audit calls to reference operations. Report false passes, false rejections, and differences between search scores and clean re-timings. These controls test timing inflation, reduced-precision shortcuts, and reference delegation separately.
 
-The formatting instructions contained in these style files are summarized in
-sections \ref{gen_inst}, \ref{headings}, and \ref{others} below.
+\clearpage
+\subsection{Search Framework}
+\label{sec:search-evolution}
+ShinkaEvolve begins with a seed program and organizes its archive into islands \citep{lange2025}. It samples a parent and context using weighted selection and periodically migrates programs across islands. The LLM proposes a diff, a full rewrite, or a crossover. In the outer loop, these edits can change the algorithm. In the inner loop, Triton autotuning selects tile sizes, warp counts, and pipeline stages for each candidate. The evaluator checks outputs against PyTorch, ranks passing candidates by reference latency divided by candidate latency, and returns feedback to the archive. LLaDA uses a KernelBench-based evaluator and separate GPUs for proposals and interleaved timing \citep{ouyang2025}. Experiments ran on A100-40GB GPUs at TACC Lonestar6.
 
-\section{General formatting instructions}
-\label{gen_inst}
+\begin{methodfigure}
+\includegraphics[width=\linewidth,trim=0 35bp 0 90bp,clip]{figures/search-and-evolution.png}
+\caption{ShinkaEvolve samples and edits archived programs in the outer loop. Triton autotuning selects tile configurations in the inner loop. Speedup labels are illustrative.}
+\label{fig:evolution}
+\end{methodfigure}
 
-The text must be confined within a rectangle 5.5~inches (33~picas) wide and
-9~inches (54~picas) long. The left margin is 1.5~inch (9~picas).
-Use 10~point type with a vertical spacing of 11~points. Times New Roman is the
-preferred typeface throughout. Paragraphs are separated by 1/2~line space,
-with no indentation.
+\subsection{Triton}
+Smaller proposers frequently generated invalid Triton APIs or confused runtime scalars with compile-time block shapes. In two Qwen3.5-9B runs, 57--73\% of proposals failed to compile. Our pipeline (Figure~\ref{fig:triton}) adds API and tutorial lookup for the installed Triton 3.6.0 version, compiler traces of shapes and types for repairing edits, and one algorithmic hint at a time in hints-on runs. For MMaDA HeadSample, the ladder starts with gathering eligible rows and then suggests combining Gumbel selection and softmax confidence in one pass.
 
-Paper title is 17~point, in small caps and left-aligned.
-All pages should start at 1~inch (6~picas) from the top of the page.
+\begin{methodfigure}
+\includegraphics[width=\linewidth]{figures/triton-proposer-pipeline.png}
+\caption{Triton documentation lookup, compiler traces, and staged hints. The $4.33\times$ label refers to an intermediate exact HeadSample result.}
+\label{fig:triton}
+\end{methodfigure}
 
-Authors' names are
-set in boldface, and each name is placed above its corresponding
-address. The lead author's name is to be listed first, and
-the co-authors' names are set to follow. Authors sharing the
-same address can be on the same line.
+Figure~\ref{fig:triton-trace} shows the feedback returned after a failed HeadSample proposal. The trace distinguishes the runtime scalar \texttt{L} from the compile-time block size \texttt{BLOCK\_L} required by \texttt{tl.zeros}.
 
-Please pay special attention to the instructions in section \ref{others}
-regarding figures, tables, acknowledgments, and references.
+\begin{methodfigure}
+\includegraphics[width=\linewidth]{figures/triton-compiler-trace.png}
+\caption{Triton compiler feedback for a Qwen3.5-9B HeadSample proposal at generation 5. The trace reports shapes and types up to the failing line.}
+\label{fig:triton-trace}
+\end{methodfigure}
 
+\subsection{Diffusion Kernels}
+\paragraph{LLaDA.}
+We benchmark greedy and Gumbel remasking, masked cross-entropy, bidirectional attention, and transformer-layer operations in isolation. The remasking tests use synthetic logits and fixed noise inputs for the Gumbel comparison. The assembled workload runs one denoising step with real BF16 LLaDA-8B weights at batch size one, with 512 prompt tokens and 128 generation positions. The transformer processes all 640 positions, while a block-restricted head projects only the 32 positions in the active block. The sampler commits four tokens per step. Figure~\ref{fig:llada} illustrates the denoising passes and the relative cost of selected kernels.
 
-There will be a strict upper limit of 10 pages for the main text of the initial submission, with unlimited additional pages for citations. 
+\begin{methodfigure}
+\includegraphics[width=0.97\linewidth,trim=0 35bp 0 0,clip]{figures/llada-denoising.png}
+\caption{LLaDA denoising passes and selected kernel costs from a profiled step.}
+\label{fig:llada}
+\end{methodfigure}
 
-\section{Headings: first level}
-\label{headings}
+\paragraph{MMaDA.}
+We benchmark MMaDA-8B workloads including a full transformer layer and HeadSample, which combines final RMSNorm, projection to a vocabulary of 134{,}656 entries, and float64 Gumbel sampling. HeadSample can restrict expensive work to positions that remain masked and precede the active block's end. In the assembled comparison, we run a batch-one, 559-position denoising step and replace the stock head and sampler with the candidate while running the transformer layers in PyTorch.
 
-First level headings are in small caps,
-flush left and in point size 12. One line space before the first level
-heading and 1/2~line space after the first level heading.
+\begin{methodfigure}
+\includegraphics[width=\linewidth]{figures/mmada-step-profile.png}
+\caption{GPU-time breakdown for a profiled MMaDA-8B denoising step on an A100. The transformer layers account for approximately 84\% of GPU time, and the vocabulary head and sampling account for approximately 16\%.}
+\label{fig:mmada-profile}
+\end{methodfigure}
 
-\subsection{Headings: second level}
+\clearpage
+\section{Experimental Setup}
+The configuration below describes the MMaDA Triton searches. We used one NVIDIA A100-40GB with Triton 3.6.0 for evaluation. Local vLLM proposers shared the evaluation GPU in this configuration. API-based proposals left the GPU available for evaluation. The separate-GPU LLaDA setup is described in Section~\ref{sec:search-evolution}.
 
-Second level headings are in small caps,
-flush left and in point size 10. One line space before the second level
-heading and 1/2~line space after the second level heading.
+\paragraph{Evolution.}
+Table~\ref{tab:evolution-setup} gives the default ShinkaEvolve configuration. The search starts from correct, straightforward Triton seeds with \texttt{@triton.autotune}. Their reported performance ranged from $0.85\times$ to $1.9\times$ relative to PyTorch. Triton autotuning selects tile configurations for a candidate, while the evolutionary search can change the algorithm.
 
-\subsubsection{Headings: third level}
-
-Third level headings are in small caps,
-flush left and in point size 10. One line space before the third level
-heading and 1/2~line space after the third level heading.
-
-\section{Citations, figures, tables, references}
-\label{others}
-
-These instructions apply to everyone, regardless of the formatter being used.
-
-\subsection{Citations within the text}
-
-Citations within the text should be based on the \texttt{natbib} package
-and include the authors' last names and year (with the ``et~al.'' construct
-for more than two authors). When the authors or the publication are
-included in the sentence, the citation should not be in parenthesis using \verb|\citet{}| (as
-in ``See \citet{Hinton06} for more information.''). Otherwise, the citation
-should be in parenthesis using \verb|\citep{}| (as in ``Deep learning shows promise to make progress
-towards AI~\citep{Bengio+chapter2007}.'').
-
-The corresponding references are to be listed in alphabetical order of
-authors, in the \textsc{References} section. As to the format of the
-references themselves, any style is acceptable as long as it is used
-consistently.
-
-\subsection{Footnotes}
-
-Indicate footnotes with a number\footnote{Sample of the first footnote} in the
-text. Place the footnotes at the bottom of the page on which they appear.
-Precede the footnote with a horizontal rule of 2~inches
-(12~picas).\footnote{Sample of the second footnote}
-
-\subsection{Figures}
-
-All artwork must be neat, clean, and legible. Lines should be dark
-enough for purposes of reproduction; art work should not be
-hand-drawn. The figure number and caption always appear after the
-figure. Place one line space before the figure caption, and one line
-space after the figure. The figure caption is lower case (except for
-first word and proper nouns); figures are numbered consecutively.
-
-Make sure the figure caption does not get separated from the figure.
-Leave sufficient space to avoid splitting the figure and figure caption.
-
-You may use color figures.
-However, it is best for the
-figure captions and the paper body to make sense if the paper is printed
-either in black/white or in color.
-\begin{figure}[h]
-\begin{center}
-%\framebox[4.0in]{$\;$}
-\fbox{\rule[-.5cm]{0cm}{4cm} \rule[-.5cm]{4cm}{0cm}}
-\end{center}
-\caption{Sample figure caption.}
-\end{figure}
-
-\subsection{Tables}
-
-All tables must be centered, neat, clean and legible. Do not use hand-drawn
-tables. The table number and title always appear before the table. See
-Table~\ref{sample-table}.
-
-Place one line space before the table title, one line space after the table
-title, and one line space after the table. The table title must be lower case
-(except for first word and proper nouns); tables are numbered consecutively.
-
-\begin{table}[t]
-\caption{Sample table title}
-\label{sample-table}
-\begin{center}
+\begin{table}[!htbp]
+\caption{Default ShinkaEvolve configuration for the MMaDA Triton searches.}
+\label{tab:evolution-setup}
+\centering
+\vspace{3pt}
 \begin{tabular}{ll}
-\multicolumn{1}{c}{\bf PART}  &\multicolumn{1}{c}{\bf DESCRIPTION}
-\\ \hline \\
-Dendrite         &Input terminal \\
-Axon             &Output terminal \\
-Soma             &Cell body (contains cell nucleus) \\
+\hline
+Parameter & Setting \\
+\hline
+Generation budget per problem & 50 \\
+Islands and archive size & 2 islands, 40 programs \\
+Parent selection & Weighted, $\lambda=10$, 30\% elites \\
+Migration & 10\% every 10 generations \\
+Mutation (diff / full rewrite / crossover) & 0.6 / 0.3 / 0.1 \\
+Sampling temperatures & 0.3 / 0.7 / 1.0 \\
+Summary of prior feedback & Every 10 generations \\
+Parallel proposals and evaluations & 4 proposals, 2 evaluations \\
+Novelty filtering & Disabled (no embeddings) \\
+\hline
 \end{tabular}
-\end{center}
 \end{table}
 
-\section{Default Notation}
+\paragraph{LLM proposers.}
+Table~\ref{tab:proposer-setup} lists the serving and token limits. Qwen3.5-9B used mutation probabilities of 0.3 / 0.6 / 0.1 and temperatures of 0.2 / 0.5 / 0.8 in its model-specific configuration. Thinking runs used temperatures of 0.6 / 0.8 / 1.0, top-$p$ of 0.95, and top-$k$ of 20. GPT-5.4 mini used medium or high reasoning effort, with a cost cap of \$15 per problem.
 
-In an attempt to encourage standardized notation, we have included the
-notation file from the textbook, \textit{Deep Learning}
-\cite{goodfellow2016deep} available at
-\url{https://github.com/goodfeli/dlbook_notation/}.  Use of this style
-is not required and can be disabled by commenting out
-\texttt{math\_commands.tex}.
-
-
-\centerline{\bf Numbers and Arrays}
-\bgroup
-\def\arraystretch{1.5}
-\begin{tabular}{p{1in}p{3.25in}}
-$\displaystyle a$ & A scalar (integer or real)\\
-$\displaystyle \va$ & A vector\\
-$\displaystyle \mA$ & A matrix\\
-$\displaystyle \tA$ & A tensor\\
-$\displaystyle \mI_n$ & Identity matrix with $n$ rows and $n$ columns\\
-$\displaystyle \mI$ & Identity matrix with dimensionality implied by context\\
-$\displaystyle \ve^{(i)}$ & Standard basis vector $[0,\dots,0,1,0,\dots,0]$ with a 1 at position $i$\\
-$\displaystyle \text{diag}(\va)$ & A square, diagonal matrix with diagonal entries given by $\va$\\
-$\displaystyle \ra$ & A scalar random variable\\
-$\displaystyle \rva$ & A vector-valued random variable\\
-$\displaystyle \rmA$ & A matrix-valued random variable\\
+\begin{table}[!htbp]
+\caption{MMaDA proposal models and token limits. The paired Qwen3.5-9B limits are for standard and thinking runs.}
+\label{tab:proposer-setup}
+\centering
+\vspace{3pt}
+\begin{tabular}{lccc}
+\hline
+Model & Serving & Context & Max output \\
+\hline
+Qwen3.5-9B & vLLM, FP8 & 32k / 64k & 8k / 16k \\
+Qwen2.5-Coder-14B & vLLM, FP8 & 32k & 8k \\
+Qwen3-14B & vLLM, FP8 & 40k & 16k \\
+GPT-5.4 mini & OpenAI API & API-managed & 32k \\
+\hline
 \end{tabular}
-\egroup
-\vspace{0.25cm}
+\end{table}
 
-\centerline{\bf Sets and Graphs}
-\bgroup
-\def\arraystretch{1.5}
+\paragraph{Evaluator.}
+Candidates undergo five correctness trials at each of four input sizes. Timing uses the median of 50 runs with the L2 cache flushed. The evaluator also requires at least 80\% of GPU time to be spent in kernels supplied by the candidate.
 
-\begin{tabular}{p{1.25in}p{3.25in}}
-$\displaystyle \sA$ & A set\\
-$\displaystyle \R$ & The set of real numbers \\
-$\displaystyle \{0, 1\}$ & The set containing 0 and 1 \\
-$\displaystyle \{0, 1, \dots, n \}$ & The set of all integers between $0$ and $n$\\
-$\displaystyle [a, b]$ & The real interval including $a$ and $b$\\
-$\displaystyle (a, b]$ & The real interval excluding $a$ but including $b$\\
-$\displaystyle \sA \backslash \sB$ & Set subtraction, i.e., the set containing the elements of $\sA$ that are not in $\sB$\\
-$\displaystyle \gG$ & A graph\\
-$\displaystyle \parents_\gG(\ervx_i)$ & The parents of $\ervx_i$ in $\gG$
+\clearpage
+\section{Exploratory Results}
+\paragraph{Result selection and analysis.}
+We rank passing candidates by speedup and check MMaDA finalists for reference-precision Gumbel arithmetic before counting them as exact. Qualitatively, we inspect edits for changes to tiling, eligible-row selection, sampler fusion, and precision. Quantitatively, we track best exact speedup by generation, compare candidates with their seeds and PyTorch references, and measure selected variants in assembled steps.
+\begin{table}[h]
+\caption{Selected isolated workload scores, relative to the corresponding PyTorch reference. The MMaDA result is the later exact hints-on finalist.}
+\label{tab:isolated}
+\centering
+\vspace{3pt}
+\begin{tabular}{llrr}
+\hline
+Workload & Backend & Seed & Best \\
+\hline
+LLaDA Gumbel remasking & PyTorch & $1.00\times$ & $10.06\times$ \\
+LLaDA Gumbel remasking & Triton & $4.32\times$ & $9.09\times$ \\
+LLaDA masked cross-entropy & Triton & $6.50\times$ & $7.33\times$ \\
+MMaDA HeadSample & Triton & $1.63\times$ & $4.62\times$ \\
+\hline
 \end{tabular}
-\vspace{0.25cm}
+\end{table}
 
+\paragraph{Isolated operations.}
+Table~\ref{tab:isolated} gives the isolated scores. LLaDA's Gumbel sampler skips rows that cannot be committed, but sampling accounts for only about 1\% of a step. Masked cross-entropy applies to training, and layer-level candidates showed little improvement over their seeds. For Qwen3-14B, hints increased eligible-row edits from 0 to 47 of 49 proposals, while passing candidates fell from 30 to 6 of 49. Compile failures and incorrect row indexing explain why adopting the idea did not guarantee a correct implementation.
 
-\centerline{\bf Indexing}
-\bgroup
-\def\arraystretch{1.5}
+\paragraph{MMaDA HeadSample search.}
+Figure~\ref{fig:mmada-evolution} shows the GPT-5.4 mini search trajectory. The first hint, introduced at generation 2, targets eligible rows and reduces projection and sampling work. The second hint, introduced at generation 6, targets a one-pass sampler. The best exact candidate reaches $4.62\times$ at generation 25, versus $2.18\times$ at generation 26 without hints. Candidates using float32 Gumbel arithmetic reach up to $5.85\times$ and are excluded from the exact curves.
 
-\begin{tabular}{p{1.25in}p{3.25in}}
-$\displaystyle \eva_i$ & Element $i$ of vector $\va$, with indexing starting at 1 \\
-$\displaystyle \eva_{-i}$ & All elements of vector $\va$ except for element $i$ \\
-$\displaystyle \emA_{i,j}$ & Element $i, j$ of matrix $\mA$ \\
-$\displaystyle \mA_{i, :}$ & Row $i$ of matrix $\mA$ \\
-$\displaystyle \mA_{:, i}$ & Column $i$ of matrix $\mA$ \\
-$\displaystyle \etA_{i, j, k}$ & Element $(i, j, k)$ of a 3-D tensor $\tA$\\
-$\displaystyle \tA_{:, :, i}$ & 2-D slice of a 3-D tensor\\
-$\displaystyle \erva_i$ & Element $i$ of the random vector $\rva$ \\
+\begin{methodfigure}
+\includegraphics[width=0.79\linewidth]{figures/mmada-headsample-evolution.png}
+\caption{MMaDA HeadSample search with GPT-5.4 mini. Curves track the best exact speedup over PyTorch. Red crosses mark float32 Gumbel candidates.}
+\label{fig:mmada-evolution}
+\end{methodfigure}
+
+\clearpage
+\begin{table}[h]
+\caption{Reported assembled single-step latencies. MMaDA rows use the paired reference from each run.}
+\label{tab:step}
+\centering
+\vspace{3pt}
+\begin{tabular}{lrrr}
+\hline
+Variant & Reference (ms) & Candidate (ms) & Speedup \\
+\hline
+LLaDA block-restricted \texttt{torch.compile} & 71.1 & 56.7 & $1.25\times$ \\
+LLaDA PyTorch seed & 71.1 & 54.2 & $1.31\times$ \\
+LLaDA evolved PyTorch & 71.1 & 53.5 & $1.33\times$ \\
+LLaDA evolved Triton & 71.1 & 60.9 & $1.17\times$ \\
+MMaDA exact, hints off & 79.1 & 71.8 & $1.10\times$ \\
+MMaDA exact, hints on & 78.0 & 68.6 & $1.14\times$ \\
+\hline
 \end{tabular}
-\egroup
-\vspace{0.25cm}
+\end{table}
 
+\paragraph{Assembled steps.}
+Table~\ref{tab:step} shows how the choice of baseline affects the LLaDA result. The original reference projects all 640 positions. The compiled baseline and PyTorch seed project only the active block, and the seed additionally concatenates projection weights. The evolved PyTorch program saves 3.2 ms over the block-restricted compiled baseline and 0.7 ms over the seed. The project reports the seed-to-finalist difference as within timing noise. LLaDA reports identical committed tokens on four prompts and relative logit error of approximately 0.7--1.0\%. In the MMaDA hints-on exact comparison, the layers account for approximately 66 of 78 ms. Holding these layers fixed puts the head-only speedup ceiling near $1.18\times$ even if the head and sampling cost vanish.
 
-\centerline{\bf Calculus}
-\bgroup
-\def\arraystretch{1.5}
-\begin{tabular}{p{1.25in}p{3.25in}}
-% NOTE: the [2ex] on the next line adds extra height to that row of the table.
-% Without that command, the fraction on the first line is too tall and collides
-% with the fraction on the second line.
-$\displaystyle\frac{d y} {d x}$ & Derivative of $y$ with respect to $x$\\ [2ex]
-$\displaystyle \frac{\partial y} {\partial x} $ & Partial derivative of $y$ with respect to $x$ \\
-$\displaystyle \nabla_\vx y $ & Gradient of $y$ with respect to $\vx$ \\
-$\displaystyle \nabla_\mX y $ & Matrix derivatives of $y$ with respect to $\mX$ \\
-$\displaystyle \nabla_\tX y $ & Tensor containing derivatives of $y$ with respect to $\tX$ \\
-$\displaystyle \frac{\partial f}{\partial \vx} $ & Jacobian matrix $\mJ \in \R^{m\times n}$ of $f: \R^n \rightarrow \R^m$\\
-$\displaystyle \nabla_\vx^2 f(\vx)\text{ or }\mH( f)(\vx)$ & The Hessian matrix of $f$ at input point $\vx$\\
-$\displaystyle \int f(\vx) d\vx $ & Definite integral over the entire domain of $\vx$ \\
-$\displaystyle \int_\sS f(\vx) d\vx$ & Definite integral with respect to $\vx$ over the set $\sS$ \\
-\end{tabular}
-\egroup
-\vspace{0.25cm}
+\paragraph{MMaDA head and sampling latency within the step.}
+Figure~\ref{fig:mmada-head-latency} shows where the step-level savings come from. The PyTorch head and sampler take 12.2 ms, and the Triton seed takes 7.5 ms. The best exact candidates reduce that component to 4.4 ms without hints and 2.1 ms with hints. The exact hints-on candidate brings the full step from 78.0 to 68.6 ms (Table~\ref{tab:step}). The float32 variant takes 1.6 ms for the head and sampler under relaxed precision.
 
-\centerline{\bf Probability and Information Theory}
-\bgroup
-\def\arraystretch{1.5}
-\begin{tabular}{p{1.25in}p{3.25in}}
-$\displaystyle P(\ra)$ & A probability distribution over a discrete variable\\
-$\displaystyle p(\ra)$ & A probability distribution over a continuous variable, or over
-a variable whose type has not been specified\\
-$\displaystyle \ra \sim P$ & Random variable $\ra$ has distribution $P$\\% so thing on left of \sim should always be a random variable, with name beginning with \r
-$\displaystyle  \E_{\rx\sim P} [ f(x) ]\text{ or } \E f(x)$ & Expectation of $f(x)$ with respect to $P(\rx)$ \\
-$\displaystyle \Var(f(x)) $ &  Variance of $f(x)$ under $P(\rx)$ \\
-$\displaystyle \Cov(f(x),g(x)) $ & Covariance of $f(x)$ and $g(x)$ under $P(\rx)$\\
-$\displaystyle H(\rx) $ & Shannon entropy of the random variable $\rx$\\
-$\displaystyle \KL ( P \Vert Q ) $ & Kullback-Leibler divergence of P and Q \\
-$\displaystyle \mathcal{N} ( \vx ; \vmu , \mSigma)$ & Gaussian distribution %
-over $\vx$ with mean $\vmu$ and covariance $\mSigma$ \\
-\end{tabular}
-\egroup
-\vspace{0.25cm}
+\begin{methodfigure}
+\includegraphics[width=0.85\linewidth]{figures/mmada-headsample-latency.png}
+\caption{Latency of the MMaDA vocabulary head and sampler measured inside an assembled denoising step. Lower is better.}
+\label{fig:mmada-head-latency}
+\end{methodfigure}
 
-\centerline{\bf Functions}
-\bgroup
-\def\arraystretch{1.5}
-\begin{tabular}{p{1.25in}p{3.25in}}
-$\displaystyle f: \sA \rightarrow \sB$ & The function $f$ with domain $\sA$ and range $\sB$\\
-$\displaystyle f \circ g $ & Composition of the functions $f$ and $g$ \\
-  $\displaystyle f(\vx ; \vtheta) $ & A function of $\vx$ parametrized by $\vtheta$.
-  (Sometimes we write $f(\vx)$ and omit the argument $\vtheta$ to lighten notation) \\
-$\displaystyle \log x$ & Natural logarithm of $x$ \\
-$\displaystyle \sigma(x)$ & Logistic sigmoid, $\displaystyle \frac{1} {1 + \exp(-x)}$ \\
-$\displaystyle \zeta(x)$ & Softplus, $\log(1 + \exp(x))$ \\
-$\displaystyle || \vx ||_p $ & $\normlp$ norm of $\vx$ \\
-$\displaystyle || \vx || $ & $\normltwo$ norm of $\vx$ \\
-$\displaystyle x^+$ & Positive part of $x$, i.e., $\max(0,x)$\\
-$\displaystyle \1_\mathrm{condition}$ & is 1 if the condition is true, 0 otherwise\\
-\end{tabular}
-\egroup
-\vspace{0.25cm}
+\section{Correctness and reproducibility}
+The MMaDA evaluator accepted some candidates that computed Gumbel scores in float32 because it allowed up to 3\% sampled-token disagreement. Those candidates reached $5.85\times$ in isolated timing. The exact result in Table~\ref{tab:isolated} uses the reference precision contract. Eligible-row selection also needs to follow the reference predicate. In LLaDA the predicate permits masked positions anywhere before the block end, so restricting the search to the current block requires the invariant that all preceding positions are already committed.
 
+The LLaDA repository records search trajectories and contains the evaluation harness and slide source. The slide specifies 30 timing trials for the real-weight step while the checked-in harness uses 20 in its whole-step function. The expected whole-step finalist files are absent from the reviewed snapshot. MMaDA numbers are reported from project slides, with no MMaDA run artifacts in that snapshot. The assembled figures describe representative single steps on one GPU and leave full-generation latency and performance across shapes and devices open.
 
+\section{Conclusion}
+In these exploratory runs, LLM-guided search found substantial savings when it reduced work in the vocabulary head or sampler. The head and sampler occupy different shares of latency across these two workloads, which explains why a smaller isolated MMaDA gain translated into a larger incremental step improvement. Strong seeds and workload-matched baselines help quantify the contribution of search, while reference-precision checks keep the selected speedups aligned with the intended computation.
 
-\section{Final instructions}
-Do not change any aspects of the formatting parameters in the style files.
-In particular, do not modify the width or length of the rectangle the text
-should fit into, and do not change font sizes (except perhaps in the
-\textsc{References} section; see below). Please note that pages should be
-numbered.
+\begin{thebibliography}{9}
+\bibitem[Nie et~al.(2025)]{nie2025}
+Shen Nie et al. Large Language Diffusion Models. 2025. \href{https://arxiv.org/abs/2502.09992}{arXiv:2502.09992}.
+\bibitem[Yang et~al.(2025)]{yang2025}
+Ling Yang et al. MMaDA: Multimodal Large Diffusion Language Models. 2025. \href{https://arxiv.org/abs/2505.15809}{arXiv:2505.15809}.
+\bibitem[Lange et~al.(2025)]{lange2025}
+Robert Tiarko Lange et al. ShinkaEvolve: Towards Open-Ended and Sample-Efficient Program Evolution. 2025. \href{https://arxiv.org/abs/2509.19349}{arXiv:2509.19349}.
+\bibitem[Novikov et~al.(2025)]{novikov2025}
+Alexander Novikov et al. AlphaEvolve: A coding agent for scientific and algorithmic discovery. 2025. \href{https://arxiv.org/abs/2506.13131}{arXiv:2506.13131}.
+\bibitem[Ouyang et~al.(2025)]{ouyang2025}
+Anne Ouyang et al. KernelBench: Can LLMs Write Efficient GPU Kernels? 2025. \href{https://arxiv.org/abs/2502.10517}{arXiv:2502.10517}.
+\bibitem[Sharma(2025)]{sharma2025}
+Asankhaya Sharma. OpenEvolve: an open-source evolutionary coding agent. 2025.
+\href{https://github.com/algorithmicsuperintelligence/openevolve}{GitHub repository}.
+\bibitem[Liao et~al.(2026)]{liao2026}
+Gang Liao et al. KernelEvolve: Scaling Agentic Kernel Coding for Heterogeneous AI Accelerators at Meta. ISCA, 2026. \href{https://arxiv.org/abs/2512.23236}{arXiv:2512.23236}.
+\bibitem[Baronio et~al.(2025)]{baronio2025}
+Carlo Baronio et al. Kevin: Multi-Turn RL for Generating CUDA Kernels. 2025. \href{https://arxiv.org/abs/2507.11948}{arXiv:2507.11948}.
+\bibitem[Liu et~al.(2026)]{liu2026}
+Wei Liu et al. Dr. Kernel: Reinforcement Learning Done Right for Triton Kernel Generations. 2026. \href{https://arxiv.org/abs/2602.05885}{arXiv:2602.05885}.
+\end{thebibliography}
 
-\section{Preparing PostScript or PDF files}
-
-Please prepare PostScript or PDF files with paper size ``US Letter'', and
-not, for example, ``A4''. The -t
-letter option on dvips will produce US Letter files.
-
-Consider directly generating PDF files using \verb+pdflatex+
-(especially if you are a MiKTeX user).
-PDF figures must be substituted for EPS figures, however.
-
-Otherwise, please generate your PostScript and PDF files with the following commands:
-\begin{verbatim}
-dvips mypaper.dvi -t letter -Ppdf -G0 -o mypaper.ps
-ps2pdf mypaper.ps mypaper.pdf
-\end{verbatim}
-
-\subsection{Margins in LaTeX}
-
-Most of the margin problems come from figures positioned by hand using
-\verb+\special+ or other commands. We suggest using the command
-\verb+\includegraphics+
-from the graphicx package. Always specify the figure width as a multiple of
-the line width as in the example below using .eps graphics
-\begin{verbatim}
-   \usepackage[dvips]{graphicx} ...
-   \includegraphics[width=0.8\linewidth]{myfile.eps}
-\end{verbatim}
-or % Apr 2009 addition
-\begin{verbatim}
-   \usepackage[pdftex]{graphicx} ...
-   \includegraphics[width=0.8\linewidth]{myfile.pdf}
-\end{verbatim}
-for .pdf graphics.
-See section~4.4 in the graphics bundle documentation (\url{http://www.ctan.org/tex-archive/macros/latex/required/graphics/grfguide.ps})
-
-A number of width problems arise when LaTeX cannot properly hyphenate a
-line. Please give LaTeX hyphenation hints using the \verb+\-+ command.
-
-\subsubsection*{Author Contributions}
-If you'd like to, you may include  a section for author contributions as is done
-in many journals. This is optional and at the discretion of the authors.
-
-\subsubsection*{Acknowledgments}
-Use unnumbered third level headings for the acknowledgments. All
-acknowledgments, including those to funding agencies, go at the end of the paper.
-
-
-\bibliography{iclr2025_conference}
-\bibliographystyle{iclr2025_conference}
-
-\appendix
-\section{Appendix}
-You may include other additional sections here.
-
-
+\noindent\textbf{Project sources.}
+LLaDA and MMaDA Kernel Evolution project slide decks and the
+\href{https://github.com/snigdha1012/ML-Sys-Evolutionary-search-for-kernels/tree/f8f11f69a30b99a52482f065cade7947bbab90bc}{LLaDA implementation snapshot}.
 \end{document}
