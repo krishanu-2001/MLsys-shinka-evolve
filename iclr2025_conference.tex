@@ -18,7 +18,7 @@
 \thispagestyle{plain}
 \raggedbottom
 \begin{abstract}
-Masked diffusion language models repeatedly evaluate a transformer and a vocabulary head during generation. We report exploratory ShinkaEvolve runs for LLaDA-8B and MMaDA-8B on NVIDIA A100-40GB GPUs. On LLaDA, evolved PyTorch code accelerates isolated Gumbel remasking by $10.06\times$ over the PyTorch reference. The best assembled step takes 53.5 ms versus 71.1 ms for the original reference, 56.7 ms for a block-restricted compiled baseline, and 54.2 ms for the PyTorch seed. On MMaDA, a search with algorithmic hints reaches a reported exact $4.62\times$ on the isolated head and sampler, and an assembled exact variant reduces one step from 78.0 to 68.6 ms. The large kernel gains come from eliminating computation on ineligible rows. Transformer layers limit their impact on total latency, and the MMaDA runs show how a permissive correctness test can reward a change in sampling precision.
+Abstract goes here
 \end{abstract}
 
 \section{Introduction}
