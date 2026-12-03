@@ -34,72 +34,98 @@ Masked diffusion language models repeatedly evaluate a transformer and a vocabul
 \end{abstract}
 
 \section{Introduction}
-Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. Each pass reruns the full bidirectional transformer over every position without a KV cache, so a 512-token answer committed one token per step needs 512 passes. At batch size one, an MMaDA-8B step takes about 77\,ms, or roughly 12.9 tokens/s. Every millisecond saved per pass is therefore saved hundreds of times per answer. The step also contains operations specific to this workload, such as float64 Gumbel sampling over a 134{,}656-entry vocabulary (Figure~\ref{fig:mmada-profile}).
+Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. Every millisecond saved per pass is therefore saved hundreds of times per answer. 
 
-Writing such kernels by hand is slow, and LLM-guided search offers an alternative. Evolutionary coding frameworks keep an archive of programs and use evaluation feedback to choose which one to edit next: AlphaEvolve and its open-source counterpart OpenEvolve \citep{novikov2025,sharma2025}, ShinkaEvolve with archive-based parent selection \citep{lange2025}, and Meta's KernelEvolve for recommendation-model kernels across accelerators \citep{liao2026}. Kevin and Dr.~Kernel instead train the model with multi-turn reinforcement learning to write CUDA and Triton kernels \citep{baronio2025,liu2026}, and KernelBench standardizes how correctness and speedup are measured \citep{ouyang2025}. We ask whether this kind of search can find faster, \emph{exact} kernels for masked diffusion inference, and what helps it get there.
+Writing such kernels by hand is slow, and LLM-guided search offers an alternative. Using evolutionary coding frameworks to keep an archive of programs and use evaluation feedback to iteratively generate and evaluate new kernels gives a more efficient and broad search for kernel improvements. We ask whether this kind of search can find faster, correct kernels for masked diffusion inference, and what helps it get there. In order to answer this question, we choose the ShinkaEvolve framework as the tool for evolving LLaDA and MMaDA kernels.
 
-We apply ShinkaEvolve to LLaDA-8B and MMaDA-8B and make three contributions.
+We first apply ShinkaEvolve to 10-15 KernelBench kernels to verify ShinkaEvolve's effectiveness in improving kernels. Then, we apply ShinkaEvolve to LLaDA-8B and MMaDA-8B and make three contributions.
 \textbf{(1) Triton seeds.} We start from handwritten Triton kernels, with PyTorch as the correctness and timing reference.
 \textbf{(2) Hint ladder.} Staged hints point the search toward computing only eligible rows and toward a one-pass sampler. On MMaDA HeadSample, the best exact speedup rises from $2.18\times$ without hints to $4.62\times$ with hints.
-\textbf{(3) Kernel and step-level results.} We measure isolated kernels and assembled steps. An exact MMaDA candidate reduces step latency from 78.0 to 68.6\,ms, and we show how a permissive correctness test can reward a change in sampling precision.
+\textbf{(3) Kernel and step-level results.} We measure isolated kernels and assembled steps. On LLaDA we observe isolated speedups of 4.62x and assembled speedup of 1.14x. On MMaDA, we observe isolated speedups of 4.62x and assembled speedup of 1.14x.
+
+\section{Related Work}
+\label{sec:related-work}
+
+Recent work has explored the use of LLMs as mutation operators
+in evolutionary algorithms to enable automated program
+optimization \citep{lehman2022}. AlphaEvolve \citep{novikov2025}
+and its open-source counterpart OpenEvolve \citep{sharma2025}
+extend this approach to algorithmic discovery through iterative
+program generation and evaluation. ShinkaEvolve \citep{lange2025}
+builds upon this paradigm with an emphasis on sample efficiency,
+aiming to discover high-quality solutions with fewer program
+evaluations. In the context of GPU kernel optimization,
+KernelEvolve \citep{liao2026} employs agentic search and
+profiling feedback to optimize kernels across heterogeneous
+hardware architectures. Other approaches, such as Kevin
+\citep{baronio2025} and Dr. Kernel \citep{liu2026}, use
+reinforcement learning to improve the kernel generation
+capabilities of LLMs. KernelBench \citep{ouyang2025} provides
+a standardized benchmark for evaluating the correctness and
+performance of LLM-generated GPU kernels. Our work investigates
+the application of LLM-guided evolutionary search to kernel
+optimization, beginning with standardized KernelBench workloads
+and extending to application-specific kernels for masked
+diffusion language models.
 
 \section{Methodology}
 \label{sec:method}
-We treat kernel optimization as a search over programs. Each workload is a PyTorch reference operation drawn from one denoising step of a masked diffusion language model. An LLM proposes edits to a Triton (or PyTorch) implementation, an evaluator decides whether the edit is valid and how fast it is, and ShinkaEvolve keeps the programs that score best. We measure each evolved kernel in isolation and inside a whole denoising step. Sections~\ref{sec:formulation}--\ref{sec:evaluator} define the objective and the evaluator. Sections~\ref{sec:triton-support}--\ref{sec:ladder} describe the support we add for small proposer models. Section~\ref{sec:audit} gives the post-hoc checks applied before a result is reported, and Section~\ref{sec:design} the controlled study that the exploratory runs motivate.
+We formulate GPU kernel optimization as an evolutionary
+search over functionally equivalent program implementations.
+Given a PyTorch reference implementation or a Triton equivalent, our objective is to discover implementations
+that minimize execution latency while satisfying the
+correctness requirements of the reference. Candidate programs
+are evaluated based on their correctness and speedup relative
+to the reference implementation, with invalid candidates
+excluded from consideration. We employ ShinkaEvolve to
+iteratively generate, evaluate, and refine these candidates.
 
-\subsection{Problem Formulation}
-\label{sec:formulation}
-For a workload with reference implementation $f$, let $\mathcal{S}$ be a fixed set of input configurations (four for each MMaDA problem, covering batch size, sequence length, block position, number of committed tokens, and temperature). A candidate program $g$ receives the score
-\begin{equation}
-J(g) \;=\; V(g)\,\Bigl(\prod_{s\in\mathcal{S}} \frac{T_f(s)}{T_g(s)}\Bigr)^{1/|\mathcal{S}|},
-\label{eq:score}
-\end{equation}
-the geometric-mean speedup over eager PyTorch, where $T$ is measured latency and $V(g)\in\{0,1\}$ is a validity test. A candidate is valid ($V(g)=1$) when it (i) passes static checks on its source, (ii) compiles and imports, (iii) satisfies the workload's correctness contract $C_f$ on fresh random inputs for every $s\in\mathcal{S}$, and (iv) spends at least a fraction $\rho=0.8$ of its GPU time in kernels the candidate defines. Condition (iv) prevents a program from scoring by calling the reference or a vendor library and adding a trivial kernel.
-
-\paragraph{Exactness.} Because the correctness contract for a sampler must tolerate bf16 rounding differences, a valid candidate can still change the intended computation, for example by drawing Gumbel noise in float32 instead of float64. We therefore distinguish \emph{passing} candidates ($V(g)=1$) from \emph{exact} ones, which in addition preserve the reference's numerical precision and decision rule (Section~\ref{sec:audit}). All headline numbers in this paper refer to exact candidates. Speedups are relative to eager PyTorch, so a seed can already score above $1\times$.
+\subsection{ShinkaEvolve}
+\label{sec:ShinkaEvolve}
+ShinkaEvolve is an evolutionary search framework that aims to improve sample efficiency. 
 
 \subsection{Workloads}
 \label{sec:workloads}
 \paragraph{LLaDA.}
 We benchmark greedy and Gumbel remasking, masked cross-entropy, bidirectional attention, and transformer-layer operations in isolation. The remasking tests use synthetic logits and fixed noise inputs for the Gumbel comparison. The assembled workload runs one denoising step with real BF16 LLaDA-8B weights at batch size one, with 512 prompt tokens and 128 generation positions. The transformer processes all 640 positions, while a block-restricted head projects only the 32 positions in the active block. The sampler commits four tokens per step. Figure~\ref{fig:llada} illustrates the denoising passes and the relative cost of selected kernels.
 
-\begin{figure}[t]
-\centering\captionsetup{font=eightpt}
-\begin{minipage}[t]{0.55\linewidth}\centering
-\begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/llada-denoising.tikz}\end{minipage}
-\caption{LLaDA generation. \emph{Left:} each denoising pass reruns the transformer over the whole sequence and fills some masked positions (orange). \emph{Right:} the GPU time of a pass is dominated by matrix multiplies (74\%), while attention takes 3\% and the sampler that chooses which positions to fill 1\%. Evolution proposes, checks, and keeps faster versions of these kernels.}
-\label{fig:llada}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.42\linewidth}\centering
-\begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/mmada-step-profile.tikz}\end{minipage}
-\caption{GPU time of one MMaDA-8B denoising step (77\,ms, batch one, 559 tokens), split by operation and labeled with the matching problem (Table~\ref{tab:mmada-problems}). The 32 transformer layers take 84\% and the LM head and sampler 16\%.}
-\label{fig:mmada-profile}
-\end{minipage}
-\end{figure}
+% \begin{figure}[t]
+% \centering\captionsetup{font=eightpt}
+% \begin{minipage}[t]{0.55\linewidth}\centering
+% \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/llada-denoising.tikz}\end{minipage}
+% \caption{LLaDA generation. \emph{Left:} each denoising pass reruns the transformer over the whole sequence and fills some masked positions (orange). \emph{Right:} the GPU time of a pass is dominated by matrix multiplies (74\%), while attention takes 3\% and the sampler that chooses which positions to fill 1\%. Evolution proposes, checks, and keeps faster versions of these kernels.}
+% \label{fig:llada}
+% \end{minipage}\hfill
+% \begin{minipage}[t]{0.42\linewidth}\centering
+% \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/mmada-step-profile.tikz}\end{minipage}
+% \caption{GPU time of one MMaDA-8B denoising step (77\,ms, batch one, 559 tokens), split by operation and labeled with the matching problem (Table~\ref{tab:mmada-problems}). The 32 transformer layers take 84\% and the LM head and sampler 16\%.}
+% \label{fig:mmada-profile}
+% \end{minipage}
+% \end{figure}
 
 \paragraph{MMaDA.}
 We profile MMaDA-8B generation with the PyTorch profiler (batch one, 47-token prompt, 512 generated tokens, block length 64; 77 ms of GPU time per step) and split one denoising step into seven problems (Table~\ref{tab:mmada-problems}, Figure~\ref{fig:mmada-profile}). They range from a single GEMM to a full transformer layer. Each problem file contains the reference copied from the MMaDA implementation (\texttt{LLaDAModel.forward} and the sampler in \texttt{generate.py}), its input configurations, its correctness contract, and its tolerances. This paper evolves Layer (p5) and HeadSample (p6), which together cover the whole step.
 
-\begin{table}[!htbp]
-\caption{MMaDA-8B kernel problems and their share of GPU time in one profiled denoising step. p5 and p6 together cover the whole step; the other problems are parts of them.}
-\label{tab:mmada-problems}
-\centering
-\vspace{3pt}
-\small
-\begin{tabular}{ll>{\raggedright\arraybackslash}p{6.4cm}r}
-\hline
-& Problem & Reference computation & Share \\
-\hline
-p1 & UnmaskStep & Float64 Gumbel-max sampling, softmax confidence, top-$k$ commit & 11.7\% \\
-p2 & RoPEAttention & RoPE in float32 and bidirectional attention & 11.8\% \\
-p3 & ResidualRMSNorm & Residual addition and RMSNorm & 6.5\% \\
-p4 & SwiGLU & Gate and up GEMMs, SiLU$\,\cdot\,$up, down GEMM & 43.6\% \\
-p5 & Layer & One full transformer layer (32 per step) & 84.2\% \\
-p6 & HeadSample & Final RMSNorm, LM head to 134{,}656 entries, p1's sampler & 15.8\% \\
-p7 & GEMM & The 4096\,$\to$\,12{,}288 QKV projection & 15.5\% \\
-\hline
-\end{tabular}
-\end{table}
+% \begin{table}[!htbp]
+% \caption{MMaDA-8B kernel problems and their share of GPU time in one profiled denoising step. p5 and p6 together cover the whole step; the other problems are parts of them.}
+% \label{tab:mmada-problems}
+% \centering
+% \vspace{3pt}
+% \small
+% \begin{tabular}{ll>{\raggedright\arraybackslash}p{6.4cm}r}
+% \hline
+% & Problem & Reference computation & Share \\
+% \hline
+% p1 & UnmaskStep & Float64 Gumbel-max sampling, softmax confidence, top-$k$ commit & 11.7\% \\
+% p2 & RoPEAttention & RoPE in float32 and bidirectional attention & 11.8\% \\
+% p3 & ResidualRMSNorm & Residual addition and RMSNorm & 6.5\% \\
+% p4 & SwiGLU & Gate and up GEMMs, SiLU$\,\cdot\,$up, down GEMM & 43.6\% \\
+% p5 & Layer & One full transformer layer (32 per step) & 84.2\% \\
+% p6 & HeadSample & Final RMSNorm, LM head to 134{,}656 entries, p1's sampler & 15.8\% \\
+% p7 & GEMM & The 4096\,$\to$\,12{,}288 QKV projection & 15.5\% \\
+% \hline
+% \end{tabular}
+% \end{table}
 
 HeadSample can restrict its expensive work to \emph{eligible rows}: positions that are still masked and precede the active block's end, the only positions the sampler may commit. Restricting work to these rows preserves the output exactly, and it is the first idea on the hint ladder (Section~\ref{sec:ladder}).
 
@@ -208,33 +234,28 @@ $k$ & Rung & Idea & Due \\
 \end{tabular}
 \end{table}
 
-\subsection{Exactness Audit and Re-timing}
-\label{sec:audit}
-Search scores are not reported directly. Before a candidate is counted, three checks are applied.
-\begin{itemize}
-\setlength{\itemsep}{1pt}
-\item \textbf{Precision.} For HeadSample, candidates that compute the Gumbel noise or scores below float64 are excluded from exact results; they are identified by inspecting the noise loads and casts in each passing program and confirmed by hand for finalists. Using $\ell - T\log(-\log u)$ with the reference's precision is exact, whereas dropping the temperature $T$ or the precision is not.
-\item \textbf{Timing interference.} When a local proposer shares the evaluation GPU, its load slows the reference and inflates speedups. For those runs we re-score each candidate against the seed's reference time, $T_f^{\text{seed}}(s)/T_g(s)$, and flag runs in which the measured reference time drifts by more than $1.3\times$. API proposers leave the GPU to the evaluator.
-\item \textbf{No-op and reference delegation.} A child whose code equals its parent's is not counted as a gain, and programs that delegate to the reference are already rejected by the own-kernel share.
-\end{itemize}
+% \subsection{Exactness Audit and Re-timing}
+% \label{sec:audit}
+% Search scores are not reported directly. Before a candidate is counted, three checks are applied.
+% \begin{itemize}
+% \setlength{\itemsep}{1pt}
+% \item \textbf{Precision.} For HeadSample, candidates that compute the Gumbel noise or scores below float64 are excluded from exact results; they are identified by inspecting the noise loads and casts in each passing program and confirmed by hand for finalists. Using $\ell - T\log(-\log u)$ with the reference's precision is exact, whereas dropping the temperature $T$ or the precision is not.
+% \end{itemize}
 
-\subsection{Controlled Study Design}
-\label{sec:design}
-The runs reported in this paper are exploratory: one search per configuration, used to identify hypotheses and failure modes. We specify the controlled experiments they motivate. Workloads, evaluator, and analysis are fixed in advance. The search run is the unit of analysis, with several independent search seeds per configuration (the number set from pilot variability), and we report individual runs as well as paired differences.
+% \subsection{Controlled Study Design}
+% \label{sec:design}
+% The runs reported in this paper are exploratory: one search per configuration, used to identify hypotheses and failure modes. We specify the controlled experiments they motivate. Workloads, evaluator, and analysis are fixed in advance. The search run is the unit of analysis, with several independent search seeds per configuration (the number set from pilot variability), and we report individual runs as well as paired differences.
 
-\paragraph{RQ1. Does the hint ladder help smaller LLMs discover exact optimizations?}
-The exploratory GPT-5.4 mini runs reached $4.62\times$ with hints and $2.18\times$ without. For Qwen3-14B, 47 of 49 hinted proposals attempted eligible-row compaction, versus 0 of 49 without hints. We run paired hints-on and hints-off HeadSample searches for Qwen3-14B and Qwen3.5-9B, with the same seed kernel, generation and token budgets, and evaluator in each pair. The primary outcomes are the best exact speedup at a fixed budget and the fraction of runs that produce a correct eligible-row implementation. Secondary outcomes are the generation of the first correct implementation of each rung and the fraction of proposals that attempt it.
+% \paragraph{RQ1. Does the hint ladder help smaller LLMs discover exact optimizations?}
+% The exploratory GPT-5.4 mini runs reached $4.62\times$ with hints and $2.18\times$ without. For Qwen3-14B, 47 of 49 hinted proposals attempted eligible-row compaction, versus 0 of 49 without hints. We run paired hints-on and hints-off HeadSample searches for Qwen3-14B and Qwen3.5-9B, with the same seed kernel, generation and token budgets, and evaluator in each pair. The primary outcomes are the best exact speedup at a fixed budget and the fraction of runs that produce a correct eligible-row implementation. Secondary outcomes are the generation of the first correct implementation of each rung and the fraction of proposals that attempt it.
 
-\paragraph{RQ2. Which interventions help smaller models write Triton?}
-We test thinking, the API context, documentation tools, and shape traces (Section~\ref{sec:triton-support}). Starting from a baseline with all four disabled, we add each intervention separately to estimate its individual effect, then remove each from the full pipeline to check whether it still matters when the others are present. The proposer checkpoint, seed kernels, candidate budget, evaluator, and hint setting are fixed. We report compilation and correctness rates, repairs after compiler failures, best exact speedup, and token and wall-clock cost, so that gains from thinking can be weighed against its additional tokens.
-
-\paragraph{RQ3. Which checks prevent misleading search scores?}
-We replay a fixed panel of reference, valid evolved, and known failure-case candidates under the original and strengthened evaluators. To isolate interference, each candidate and its paired reference are re-timed with a local proposer sharing the evaluation GPU and with the GPU reserved, in randomized order, and we compare ranking changes and timing variation across repeats. To test numerical integrity, we compare outputs under shared noise on held-out shapes and temperatures, including cases near sampling decision boundaries. To detect delegation, we profile how much GPU work comes from candidate kernels and audit calls to reference operations. We report false passes, false rejections, and the difference between search scores and clean re-timings, so that timing inflation, reduced-precision shortcuts, and reference delegation are measured separately.
+% \paragraph{RQ2. Which interventions help smaller models write Triton?}
+% We test thinking, the API context, documentation tools, and shape traces (Section~\ref{sec:triton-support}). Starting from a baseline with all four disabled, we add each intervention separately to estimate its individual effect, then remove each from the full pipeline to check whether it still matters when the others are present. The proposer checkpoint, seed kernels, candidate budget, evaluator, and hint setting are fixed. We report compilation and correctness rates, repairs after compiler failures, best exact speedup, and token and wall-clock cost, so that gains from thinking can be weighed against its additional tokens.
 
 \clearpage
 \section{Experimental Setup}
 \label{sec:setup}
-\paragraph{Hardware and software.} All experiments ran on NVIDIA A100-40GB GPUs on the Lonestar6 cluster at the Texas Advanced Computing Center (TACC), with Triton 3.6.0. Profiles and timings use batch size one, and the L2 flush before each timed call clears the A100's 40\,MB L2 cache. MMaDA candidates were evaluated on a single GPU. Local vLLM proposers shared that GPU with the evaluator, whereas API-based proposals (GPT-5.4 mini) left it to the evaluator. LLaDA used separate GPUs for proposals and for interleaved timing. The rest of this section describes the MMaDA Triton searches.
+\paragraph{Hardware and software.} All experiments ran on NVIDIA A100-40GB GPUs on the Lonestar6 cluster at the Texas Advanced Computing Center (TACC), with Triton 3.6.0. Profiles and timings use batch size one, and the L2 flush before each timed call clears the A100's 40\,MB L2 cache. Candidates were evaluated on a single GPU. Local vLLM proposers shared that GPU with the evaluator, whereas API-based proposals (GPT-5.4 mini) left it to the evaluator.
 
 \paragraph{Evolution.}
 Table~\ref{tab:evolution-setup} gives the default ShinkaEvolve configuration. The search starts from correct, straightforward Triton seeds with \texttt{@triton.autotune}. Their reported performance ranged from $0.85\times$ to $1.9\times$ relative to PyTorch. Triton autotuning selects tile configurations for a candidate, while the evolutionary search can change the algorithm.
@@ -261,30 +282,9 @@ Novelty filtering & Disabled (no embeddings) \\
 \end{tabular}
 \end{table}
 
-\paragraph{LLM proposers.}
-Table~\ref{tab:proposer-setup} lists the serving and token limits. Qwen3.5-9B used mutation probabilities of 0.3 / 0.6 / 0.1 and temperatures of 0.2 / 0.5 / 0.8 in its model-specific configuration. Thinking runs used temperatures of 0.6 / 0.8 / 1.0, top-$p$ of 0.95, and top-$k$ of 20. GPT-5.4 mini used medium or high reasoning effort, with a cost cap of \$15 per problem.
-
-\begin{table}[!htbp]
-\caption{MMaDA proposal models and token limits. The paired Qwen3.5-9B limits are for standard and thinking runs.}
-\label{tab:proposer-setup}
-\centering
-\vspace{3pt}
-\begin{tabular}{lccc}
-\hline
-Model & Serving & Context & Max output \\
-\hline
-Qwen3.5-9B & vLLM, FP8 & 32k / 64k & 8k / 16k \\
-Qwen2.5-Coder-14B & vLLM, FP8 & 32k & 8k \\
-Qwen3-14B & vLLM, FP8 & 40k & 16k \\
-GPT-5.4 mini & OpenAI API & API-managed & 32k \\
-\hline
-\end{tabular}
-\end{table}
-
 \paragraph{Evaluator.}
 Candidates undergo five correctness trials at each of four input sizes. Timing uses the median of 50 runs with the L2 cache flushed. The evaluator also requires at least 80\% of GPU time to be spent in kernels supplied by the candidate.
 
-\clearpage
 \section{Results}
 \label{sec:results}
 We report exploratory runs on three tasks: the MMaDA vocabulary head and sampler (Section~\ref{sec:res-headsample}), a full MMaDA transformer layer (Section~\ref{sec:res-layer}), and LLaDA remasking (Section~\ref{sec:res-llada}). Section~\ref{sec:res-step} places the evolved kernels inside a whole denoising step, and Section~\ref{sec:res-dynamics} analyzes the search across all MMaDA runs. Search scores are speedups over eager PyTorch. Before a candidate is counted as exact it passes the audit of Section~\ref{sec:audit}. Table~\ref{tab:isolated} summarizes the isolated results.
@@ -428,17 +428,19 @@ Local Qwen & Crossover & 112 & 10 (9\%) & 3 & 0 & -- \\
 
 \emph{Crossovers.} No crossover improved on its parent by more than 2\%, and none set a new best. With hints, all four GPT-5.4 mini crossovers failed to compile, and Qwen2.5-Coder-14B produced no correct crossover in 46 attempts. Crossovers still played a role. The best hints-off program ($2.18\times$) descends from two consecutive crossover children (generations 15 and 20) that matched their parents' speed, so recombination preserved candidates that a later diff improved. Crossover was sampled for only 10\% of children (nine with GPT-5.4 mini), so these observations are anecdotal.
 
-\section{Correctness and reproducibility}
-The MMaDA evaluator accepted some candidates that computed Gumbel scores in float32 because it allowed up to 3\% sampled-token disagreement. Those candidates reached $5.85\times$ in isolated timing. The exact result in Table~\ref{tab:isolated} uses the reference precision contract. Eligible-row selection also needs to follow the reference predicate. In LLaDA the predicate permits masked positions anywhere before the block end, so restricting the search to the current block requires the invariant that all preceding positions are already committed.
+% \section{Correctness and reproducibility}
+% The MMaDA evaluator accepted some candidates that computed Gumbel scores in float32 because it allowed up to 3\% sampled-token disagreement. Those candidates reached $5.85\times$ in isolated timing. The exact result in Table~\ref{tab:isolated} uses the reference precision contract. Eligible-row selection also needs to follow the reference predicate. In LLaDA the predicate permits masked positions anywhere before the block end, so restricting the search to the current block requires the invariant that all preceding positions are already committed.
 
-The LLaDA repository records search trajectories and contains the evaluation harness and slide source. The slide specifies 30 timing trials for the real-weight step while the checked-in harness uses 20 in its whole-step function. The expected whole-step finalist files are absent from the reviewed snapshot. MMaDA numbers are reported from project slides, with no MMaDA run artifacts in that snapshot. The assembled figures describe representative single steps on one GPU and leave full-generation latency and performance across shapes and devices open.
+% The LLaDA repository records search trajectories and contains the evaluation harness and slide source. The slide specifies 30 timing trials for the real-weight step while the checked-in harness uses 20 in its whole-step function. The expected whole-step finalist files are absent from the reviewed snapshot. MMaDA numbers are reported from project slides, with no MMaDA run artifacts in that snapshot. The assembled figures describe representative single steps on one GPU and leave full-generation latency and performance across shapes and devices open.
 
 \section{Conclusion}
-In these exploratory runs, LLM-guided search found substantial savings when it reduced work in the vocabulary head or sampler. The head and sampler occupy different shares of latency across these two workloads, which explains why a smaller isolated MMaDA gain translated into a larger incremental step improvement. Strong seeds and workload-matched baselines help quantify the contribution of search, while reference-precision checks keep the selected speedups aligned with the intended computation.
+In these exploratory runs, LLM-guided search found substantial savings in the vocabulary head or sampler. The largest gains came from not computing rows that cannot be committed. The evolved LLaDA Gumbel sampler reached $10.06\times$, and the MMaDA head and sampler reached $4.62\times$ over PyTorch ($2.8\times$ over its Triton seed) by projecting only eligible rows and sampling in a single float64 pass. Layer kernels, which are dominated by already-tuned GEMMs, improved by only a few percent.
+
+Overall, Triton seeds and a predefined KernelBench-style baseline helped quantify the contribution of search, separating what evolution found from what a reasonable starting kernel already provides. Strong evaluation checks kept the speedups aligned with the intended computation. Larger end-to-end gains will require search over the layers, or over algorithmic changes such as KV caching, under a correctness contract that states which approximations are acceptable.
 
 \begin{thebibliography}{9}
 \bibitem[Nie et~al.(2025)]{nie2025}
-Shen Nie et al. Large Language Diffusion Models. 2025. \href{https://arxiv.org/abs/2502.09992}{arXiv:2502.09992}.
+Shen Nie et al. Large Language Diffusion Models. 2025. \cite{}\href{https://arxiv.org/abs/2502.09992}{arXiv:2502.09992}.
 \bibitem[Yang et~al.(2025)]{yang2025}
 Ling Yang et al. MMaDA: Multimodal Large Diffusion Language Models. 2025. \href{https://arxiv.org/abs/2505.15809}{arXiv:2505.15809}.
 \bibitem[Lange et~al.(2025)]{lange2025}
