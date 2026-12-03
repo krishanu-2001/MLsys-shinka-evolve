@@ -82,55 +82,126 @@ iteratively generate, evaluate, and refine these candidates.
 
 \subsection{ShinkaEvolve}
 \label{sec:ShinkaEvolve}
-ShinkaEvolve is an evolutionary search framework that aims to improve sample efficiency. 
 
-\subsection{Workloads}
-\label{sec:workloads}
-\paragraph{LLaDA.}
-We benchmark greedy and Gumbel remasking, masked cross-entropy, bidirectional attention, and transformer-layer operations in isolation. The remasking tests use synthetic logits and fixed noise inputs for the Gumbel comparison. The assembled workload runs one denoising step with real BF16 LLaDA-8B weights at batch size one, with 512 prompt tokens and 128 generation positions. The transformer processes all 640 positions, while a block-restricted head projects only the 32 positions in the active block. The sampler commits four tokens per step. Figure~\ref{fig:llada} illustrates the denoising passes and the relative cost of selected kernels.
+ShinkaEvolve \citep{lange2025} is an LLM-guided evolutionary
+search framework designed to improve the sample efficiency
+of program optimization. Starting from an initial seed
+program, ShinkaEvolve maintains an archive of candidate
+programs and iteratively generates, evaluates, and selects
+new implementations. An LLM acts as the mutation operator,
+allowing the search to explore both implementation-level
+and algorithmic optimizations. The evolutionary process
+consists of three main phases.
 
-% \begin{figure}[t]
-% \centering\captionsetup{font=eightpt}
-% \begin{minipage}[t]{0.55\linewidth}\centering
-% \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/llada-denoising.tikz}\end{minipage}
-% \caption{LLaDA generation. \emph{Left:} each denoising pass reruns the transformer over the whole sequence and fills some masked positions (orange). \emph{Right:} the GPU time of a pass is dominated by matrix multiplies (74\%), while attention takes 3\% and the sampler that chooses which positions to fill 1\%. Evolution proposes, checks, and keeps faster versions of these kernels.}
-% \label{fig:llada}
-% \end{minipage}\hfill
-% \begin{minipage}[t]{0.42\linewidth}\centering
-% \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/mmada-step-profile.tikz}\end{minipage}
-% \caption{GPU time of one MMaDA-8B denoising step (77\,ms, batch one, 559 tokens), split by operation and labeled with the matching problem (Table~\ref{tab:mmada-problems}). The 32 transformer layers take 84\% and the LM head and sampler 16\%.}
-% \label{fig:mmada-profile}
-% \end{minipage}
-% \end{figure}
+\paragraph{Parent and Inspiration Sampling.}
+ShinkaEvolve organizes its program archive into islands,
+which evolve independently and periodically exchange
+programs to maintain diversity. At each iteration, a parent
+program is selected for mutation, along with inspiration
+programs that provide additional context to the LLM.
+Weighted parent selection balances exploration and
+exploitation by favoring high-performing programs while
+reducing the selection probability of programs that have
+already produced many offspring. The selection weight
+of program $i$ is given by
 
-\paragraph{MMaDA.}
-We profile MMaDA-8B generation with the PyTorch profiler (batch one, 47-token prompt, 512 generated tokens, block length 64; 77 ms of GPU time per step) and split one denoising step into seven problems (Table~\ref{tab:mmada-problems}, Figure~\ref{fig:mmada-profile}). They range from a single GEMM to a full transformer layer. Each problem file contains the reference copied from the MMaDA implementation (\texttt{LLaDAModel.forward} and the sampler in \texttt{generate.py}), its input configurations, its correctness contract, and its tolerances. This paper evolves Layer (p5) and HeadSample (p6), which together cover the whole step.
+\begin{equation}
+w_i =
+\sigma\left(
+\lambda \frac{\alpha_i-\tilde{\alpha}}
+{\max(\mathrm{MAD}(\alpha),10^{-6})}
+\right)
+\frac{1}{1+n_i},
+\qquad
+p_i = \frac{w_i}{\sum_j w_j}.
+\label{eq:parent}
+\end{equation}
 
-% \begin{table}[!htbp]
-% \caption{MMaDA-8B kernel problems and their share of GPU time in one profiled denoising step. p5 and p6 together cover the whole step; the other problems are parts of them.}
-% \label{tab:mmada-problems}
-% \centering
-% \vspace{3pt}
-% \small
-% \begin{tabular}{ll>{\raggedright\arraybackslash}p{6.4cm}r}
-% \hline
-% & Problem & Reference computation & Share \\
-% \hline
-% p1 & UnmaskStep & Float64 Gumbel-max sampling, softmax confidence, top-$k$ commit & 11.7\% \\
-% p2 & RoPEAttention & RoPE in float32 and bidirectional attention & 11.8\% \\
-% p3 & ResidualRMSNorm & Residual addition and RMSNorm & 6.5\% \\
-% p4 & SwiGLU & Gate and up GEMMs, SiLU$\,\cdot\,$up, down GEMM & 43.6\% \\
-% p5 & Layer & One full transformer layer (32 per step) & 84.2\% \\
-% p6 & HeadSample & Final RMSNorm, LM head to 134{,}656 entries, p1's sampler & 15.8\% \\
-% p7 & GEMM & The 4096\,$\to$\,12{,}288 QKV projection & 15.5\% \\
-% \hline
-% \end{tabular}
-% \end{table}
+where $\alpha_i$ is the program's fitness score,
+$\tilde{\alpha}$ is the median fitness score,
+$\mathrm{MAD}$ is the median absolute deviation,
+$n_i$ is the number of offspring, $\sigma$ is the
+sigmoid function, and $\lambda$ controls the strength
+of fitness-based selection. MAD normalization reduces
+sensitivity to the scale of fitness scores, and the
+weights are normalized to obtain the parent selection
+probabilities $p_i$.
 
-HeadSample can restrict its expensive work to \emph{eligible rows}: positions that are still masked and precede the active block's end, the only positions the sampler may commit. Restricting work to these rows preserves the output exactly, and it is the first idea on the hint ladder (Section~\ref{sec:ladder}).
+\paragraph{Program Mutation.}
+The LLM generates a new candidate using one of three
+mutation operators: diff edits, full rewrites, or crossover.
+Diff edits make targeted modifications to the parent,
+full rewrites replace the entire mutable implementation,
+and crossover combines ideas from the parent and an
+inspiration program. In our implementation, modifications
+are restricted to code enclosed by
+\texttt{EVOLVE-BLOCK-START} and
+\texttt{EVOLVE-BLOCK-END}, preserving the reference
+implementation and input generation logic. ShinkaEvolve
+also supports novelty assessment to reduce redundant
+candidate evaluations, although novelty filtering was
+disabled in our MMaDA experiments.
 
-\paragraph{Assembled step.}
-For MMaDA, every candidate of p5 or p6 is also measured inside a stand-in denoising step at the real model's sizes with random weights: one real-size layer is timed and counted 32 times, plus the LM head and the sampler, at batch one and 559 positions. The candidate replaces its component (the layer, or the head and sampler), and all other components run in PyTorch. The stand-in is checked against the reference assembly (relative $L_2$ error of the layer output, exact tokens for the sampler) and reported as \emph{assembled speedup}. It is not used for selection in the runs reported here. For LLaDA, the assembled step uses real weights, as described above.
+\paragraph{Program Execution and Feedback.}
+Generated candidates are executed and evaluated for
+correctness and performance. Evaluation results determine
+the fitness of each candidate and provide feedback for
+subsequent mutations. This feedback includes execution
+errors, correctness failures, and measured performance,
+allowing the LLM to refine future proposals. ShinkaEvolve
+also periodically summarizes successful and unsuccessful
+optimization attempts through a meta-scratchpad, providing
+accumulated search knowledge as context for later
+generations. This process repeats until the specified
+search budget is exhausted.
+
+% \subsection{Workloads}
+% \label{sec:workloads}
+% \paragraph{LLaDA.}
+% We benchmark greedy and Gumbel remasking, masked cross-entropy, bidirectional attention, and transformer-layer operations in isolation. The remasking tests use synthetic logits and fixed noise inputs for the Gumbel comparison. The assembled workload runs one denoising step with real BF16 LLaDA-8B weights at batch size one, with 512 prompt tokens and 128 generation positions. The transformer processes all 640 positions, while a block-restricted head projects only the 32 positions in the active block. The sampler commits four tokens per step. Figure~\ref{fig:llada} illustrates the denoising passes and the relative cost of selected kernels.
+
+% % \begin{figure}[t]
+% % \centering\captionsetup{font=eightpt}
+% % \begin{minipage}[t]{0.55\linewidth}\centering
+% % \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/llada-denoising.tikz}\end{minipage}
+% % \caption{LLaDA generation. \emph{Left:} each denoising pass reruns the transformer over the whole sequence and fills some masked positions (orange). \emph{Right:} the GPU time of a pass is dominated by matrix multiplies (74\%), while attention takes 3\% and the sampler that chooses which positions to fill 1\%. Evolution proposes, checks, and keeps faster versions of these kernels.}
+% % \label{fig:llada}
+% % \end{minipage}\hfill
+% % \begin{minipage}[t]{0.42\linewidth}\centering
+% % \begin{minipage}[c][2.7cm][c]{\linewidth}\centering\input{figures/mmada-step-profile.tikz}\end{minipage}
+% % \caption{GPU time of one MMaDA-8B denoising step (77\,ms, batch one, 559 tokens), split by operation and labeled with the matching problem (Table~\ref{tab:mmada-problems}). The 32 transformer layers take 84\% and the LM head and sampler 16\%.}
+% % \label{fig:mmada-profile}
+% % \end{minipage}
+% % \end{figure}
+
+% \paragraph{MMaDA.}
+% We profile MMaDA-8B generation with the PyTorch profiler (batch one, 47-token prompt, 512 generated tokens, block length 64; 77 ms of GPU time per step) and split one denoising step into seven problems (Table~\ref{tab:mmada-problems}, Figure~\ref{fig:mmada-profile}). They range from a single GEMM to a full transformer layer. Each problem file contains the reference copied from the MMaDA implementation (\texttt{LLaDAModel.forward} and the sampler in \texttt{generate.py}), its input configurations, its correctness contract, and its tolerances. This paper evolves Layer (p5) and HeadSample (p6), which together cover the whole step.
+
+% % \begin{table}[!htbp]
+% % \caption{MMaDA-8B kernel problems and their share of GPU time in one profiled denoising step. p5 and p6 together cover the whole step; the other problems are parts of them.}
+% % \label{tab:mmada-problems}
+% % \centering
+% % \vspace{3pt}
+% % \small
+% % \begin{tabular}{ll>{\raggedright\arraybackslash}p{6.4cm}r}
+% % \hline
+% % & Problem & Reference computation & Share \\
+% % \hline
+% % p1 & UnmaskStep & Float64 Gumbel-max sampling, softmax confidence, top-$k$ commit & 11.7\% \\
+% % p2 & RoPEAttention & RoPE in float32 and bidirectional attention & 11.8\% \\
+% % p3 & ResidualRMSNorm & Residual addition and RMSNorm & 6.5\% \\
+% % p4 & SwiGLU & Gate and up GEMMs, SiLU$\,\cdot\,$up, down GEMM & 43.6\% \\
+% % p5 & Layer & One full transformer layer (32 per step) & 84.2\% \\
+% % p6 & HeadSample & Final RMSNorm, LM head to 134{,}656 entries, p1's sampler & 15.8\% \\
+% % p7 & GEMM & The 4096\,$\to$\,12{,}288 QKV projection & 15.5\% \\
+% % \hline
+% % \end{tabular}
+% % \end{table}
+
+% HeadSample can restrict its expensive work to \emph{eligible rows}: positions that are still masked and precede the active block's end, the only positions the sampler may commit. Restricting work to these rows preserves the output exactly, and it is the first idea on the hint ladder (Section~\ref{sec:ladder}).
+
+% \paragraph{Assembled step.}
+% For MMaDA, every candidate of p5 or p6 is also measured inside a stand-in denoising step at the real model's sizes with random weights: one real-size layer is timed and counted 32 times, plus the LM head and the sampler, at batch one and 559 positions. The candidate replaces its component (the layer, or the head and sampler), and all other components run in PyTorch. The stand-in is checked against the reference assembly (relative $L_2$ error of the layer output, exact tokens for the sampler) and reported as \emph{assembled speedup}. It is not used for selection in the runs reported here. For LLaDA, the assembled step uses real weights, as described above.
 
 \subsection{Search Framework}
 \label{sec:search-evolution}
