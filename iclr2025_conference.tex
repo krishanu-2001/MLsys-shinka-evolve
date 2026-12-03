@@ -203,45 +203,45 @@ search budget is exhausted.
 % \paragraph{Assembled step.}
 % For MMaDA, every candidate of p5 or p6 is also measured inside a stand-in denoising step at the real model's sizes with random weights: one real-size layer is timed and counted 32 times, plus the LM head and the sampler, at batch one and 559 positions. The candidate replaces its component (the layer, or the head and sampler), and all other components run in PyTorch. The stand-in is checked against the reference assembly (relative $L_2$ error of the layer output, exact tokens for the sampler) and reported as \emph{assembled speedup}. It is not used for selection in the runs reported here. For LLaDA, the assembled step uses real weights, as described above.
 
-\subsection{Search Framework}
-\label{sec:search-evolution}
-ShinkaEvolve begins with a seed program and organizes its archive into islands \citep{lange2025}. Each program marks its mutable region with \texttt{EVOLVE-BLOCK-START} and \texttt{EVOLVE-BLOCK-END} comments (Figure~\ref{fig:evolve-block}). The reference model and its input generators sit outside this region, so the proposer always sees them but cannot edit them, and the static checks apply only to the code inside it.
+% \subsection{Search Framework}
+% \label{sec:search-evolution}
+% ShinkaEvolve begins with a seed program and organizes its archive into islands \citep{lange2025}. Each program marks its mutable region with \texttt{EVOLVE-BLOCK-START} and \texttt{EVOLVE-BLOCK-END} comments (Figure~\ref{fig:evolve-block}). The reference model and its input generators sit outside this region, so the proposer always sees them but cannot edit them, and the static checks apply only to the code inside it.
 
-\begin{methodfigure}
-\small
-\begin{verbatim}
-class Model(nn.Module): ...          # PyTorch reference (fixed)
-def get_inputs(): ...                # input generator (fixed)
+% \begin{methodfigure}
+% \small
+% \begin{verbatim}
+% class Model(nn.Module): ...          # PyTorch reference (fixed)
+% def get_inputs(): ...                # input generator (fixed)
 
-# EVOLVE-BLOCK-START
-@triton.jit
-def kernel(...): ...                 # evolved Triton kernels
-class ModelNew(nn.Module):
-    def forward(self, *inputs): ...  # evolved launcher
-# EVOLVE-BLOCK-END
-\end{verbatim}
-\caption{Layout of a program. Only the code between the markers is evolved.}
-\label{fig:evolve-block}
-\end{methodfigure}
+% # EVOLVE-BLOCK-START
+% @triton.jit
+% def kernel(...): ...                 # evolved Triton kernels
+% class ModelNew(nn.Module):
+%     def forward(self, *inputs): ...  # evolved launcher
+% # EVOLVE-BLOCK-END
+% \end{verbatim}
+% \caption{Layout of a program. Only the code between the markers is evolved.}
+% \label{fig:evolve-block}
+% \end{methodfigure}
 
-\paragraph{Parent selection.} Each island samples a parent from the correct programs in its archive with weight
-\begin{equation}
-w_i = \sigma\!\left(\lambda\,\frac{\alpha_i - \tilde{\alpha}}{\mathrm{MAD}(\alpha)}\right)\frac{1}{1+n_i},
-\label{eq:parent}
-\end{equation}
-where $\alpha_i$ is the program's score, $\tilde{\alpha}$ the median score in the island, $\mathrm{MAD}$ the median absolute deviation, and $n_i$ the number of children the program already has. With $\lambda=10$ the sigmoid is close to a step at the median, and the second factor spreads proposals over above-median programs. Selection uses the search score; exactness is audited afterwards (Section~\ref{sec:audit}). The prompt also includes one inspiration program from the archive and one from the current top-$k$.
+% \paragraph{Parent selection.} Each island samples a parent from the correct programs in its archive with weight
+% \begin{equation}
+% w_i = \sigma\!\left(\lambda\,\frac{\alpha_i - \tilde{\alpha}}{\mathrm{MAD}(\alpha)}\right)\frac{1}{1+n_i},
+% \label{eq:parent}
+% \end{equation}
+% where $\alpha_i$ is the program's score, $\tilde{\alpha}$ the median score in the island, $\mathrm{MAD}$ the median absolute deviation, and $n_i$ the number of children the program already has. With $\lambda=10$ the sigmoid is close to a step at the median, and the second factor spreads proposals over above-median programs. Selection uses the search score; exactness is audited afterwards (Section~\ref{sec:audit}). The prompt also includes one inspiration program from the archive and one from the current top-$k$.
 
-\paragraph{Mutation operators.} The LLM edits the parent's mutable block with one of three operators, sampled with probabilities 0.6 / 0.3 / 0.1. (1)~\emph{Diff edits} use SEARCH/REPLACE blocks for targeted changes, following \citet{novikov2025}. A diff whose SEARCH text does not match is returned to the model for one repair attempt. (2)~\emph{Full rewrites} replace the whole mutable block, and the code outside it is restored programmatically so that the reference cannot change. (3)~\emph{Crossover} samples an additional program from the inspirations and asks the LLM to combine the two \citep{lange2025,lehman2022}.
+% \paragraph{Mutation operators.} The LLM edits the parent's mutable block with one of three operators, sampled with probabilities 0.6 / 0.3 / 0.1. (1)~\emph{Diff edits} use SEARCH/REPLACE blocks for targeted changes, following \citet{novikov2025}. A diff whose SEARCH text does not match is returned to the model for one repair attempt. (2)~\emph{Full rewrites} replace the whole mutable block, and the code outside it is restored programmatically so that the reference cannot change. (3)~\emph{Crossover} samples an additional program from the inspirations and asks the LLM to combine the two \citep{lange2025,lehman2022}.
 
-Islands evolve separately and exchange a fraction of their programs at fixed intervals. Every ten generations the LLM also summarizes which changes helped and which failed, and the summary is added to later prompts.
+% Islands evolve separately and exchange a fraction of their programs at fixed intervals. Every ten generations the LLM also summarizes which changes helped and which failed, and the summary is added to later prompts.
 
-The search has two nested loops (Figure~\ref{fig:evolution}). In the outer loop, LLM edits can change the algorithm: which rows are computed, which operations are fused, and in what precision. In the inner loop, Triton's autotuner selects tile sizes, warp counts, and pipeline stages for each candidate from the candidate's own configurations together with an evaluator-supplied set for GEMM-like kernels, so the LLM does not spend generations tuning constants. Each candidate's text feedback reports its stage of failure or its per-configuration timings, its assembled speedup, the autotuner's choices, and, where enabled, a compiler trace and the next hint. Shinka shows this feedback when the candidate is later selected as a parent. LLaDA candidates are scored by a KernelBench-based evaluator \citep{ouyang2025}.
+% The search has two nested loops (Figure~\ref{fig:evolution}). In the outer loop, LLM edits can change the algorithm: which rows are computed, which operations are fused, and in what precision. In the inner loop, Triton's autotuner selects tile sizes, warp counts, and pipeline stages for each candidate from the candidate's own configurations together with an evaluator-supplied set for GEMM-like kernels, so the LLM does not spend generations tuning constants. Each candidate's text feedback reports its stage of failure or its per-configuration timings, its assembled speedup, the autotuner's choices, and, where enabled, a compiler trace and the next hint. Shinka shows this feedback when the candidate is later selected as a parent. LLaDA candidates are scored by a KernelBench-based evaluator \citep{ouyang2025}.
 
-\begin{methodfigure}
-\captionsetup{font=eightpt}\input{figures/search-and-evolution.tikz}
-\caption{ShinkaEvolve samples and edits archived programs in the outer loop. Triton autotuning selects tile configurations in the inner loop. Speedup labels are illustrative.}
-\label{fig:evolution}
-\end{methodfigure}
+% \begin{methodfigure}
+% \captionsetup{font=eightpt}\input{figures/search-and-evolution.tikz}
+% \caption{ShinkaEvolve samples and edits archived programs in the outer loop. Triton autotuning selects tile configurations in the inner loop. Speedup labels are illustrative.}
+% \label{fig:evolution}
+% \end{methodfigure}
 
 \subsection{Evaluator}
 \label{sec:evaluator}
@@ -354,33 +354,43 @@ Novelty filtering & Disabled (no embeddings) \\
 \end{table}
 
 \paragraph{Evaluator.}
-Candidates undergo five correctness trials at each of four input sizes. Timing uses the median of 50 runs with the L2 cache flushed. The evaluator also requires at least 80\% of GPU time to be spent in kernels supplied by the candidate.
+Candidates undergo five correctness trials at each of four input sizes. Timing uses the median of 50 runs with the L2 cache flushed. 
 
 \section{Results}
 \label{sec:results}
-We report exploratory runs on three tasks: the MMaDA vocabulary head and sampler (Section~\ref{sec:res-headsample}), a full MMaDA transformer layer (Section~\ref{sec:res-layer}), and LLaDA remasking (Section~\ref{sec:res-llada}). Section~\ref{sec:res-step} places the evolved kernels inside a whole denoising step, and Section~\ref{sec:res-dynamics} analyzes the search across all MMaDA runs. Search scores are speedups over eager PyTorch. Before a candidate is counted as exact it passes the audit of Section~\ref{sec:audit}. Table~\ref{tab:isolated} summarizes the isolated results.
+We report exploratory runs on selected kernels from Kernelbench, LLaDA Layer, LLaDA HeadSample, MMaDA layer and MMaDA HeadSample. While Speedup scores are reported over eager PyTorch baselines, we also report speedups of Triton autotuned baselines from converted programs. Before a candidate is counted as correct it is passed through the evaluator's audit section.
+
+\subsection{KernelBench}
+
+\subsection{Isolated versus Assembled Speedups}
+\label{sec:res-overview}
+Table~\ref{tab:isolated} compares the speedup of each evolved kernel in isolation with its effect on a whole denoising step, along with the kernel's share of step time from our profiles. Large isolated speedups therefore translate into step-level gains only when the kernel accounts for a meaningful share of the step, and further end-to-end improvement for both models has to come from the transformer layers.
 
 \begin{table}[h]
-\caption{Selected isolated workload scores, relative to the corresponding PyTorch reference. MMaDA rows are exact finalists from the GPT-5.4 mini runs with hints.}
+\caption{Isolated and assembled speedups. \emph{Step share} is the kernel's fraction of one denoising step from profiling (MMaDA-8B, 512 steps of 77.4\,ms; LLaDA-8B, 640 positions). Isolated scores are relative to the kernel's PyTorch reference. Assembled scores are whole-step speedups over the PyTorch reference step when the seed or the best candidate is substituted. MMaDA rows are exact finalists from the GPT-5.4 mini runs with hints.}
 \label{tab:isolated}
 \centering
 \vspace{3pt}
-\begin{tabular}{llrr}
+\small
+\begin{tabular}{llrrrrr}
 \hline
-Workload & Backend & Seed & Best \\
+ & & Step & \multicolumn{2}{c}{Isolated} & \multicolumn{2}{c}{Assembled step} \\
+Workload & Backend & share & Seed & Best & Seed & Best \\
 \hline
-LLaDA Gumbel remasking & PyTorch & $1.00\times$ & $10.06\times$ \\
-LLaDA Gumbel remasking & Triton & $4.32\times$ & $9.09\times$ \\
-LLaDA masked cross-entropy & Triton & $6.50\times$ & $7.33\times$ \\
-MMaDA HeadSample & Triton & $1.63\times$ & $4.62\times$ \\
-MMaDA Layer & Triton & $1.10\times$ & $1.13\times$ \\
+LLaDA Gumbel remasking & PyTorch & $\sim$1\% & $1.00\times$ & $10.06\times$ & -- & -- \\
+LLaDA Gumbel remasking & Triton & $\sim$1\% & $4.32\times$ & $9.09\times$ & -- & -- \\
+LLaDA masked cross-entropy & Triton & training & $6.50\times$ & $7.33\times$ & -- & -- \\
+LLaDA whole step & PyTorch & 100\% & -- & -- & $1.31\times$ & $1.33\times$ \\
+MMaDA HeadSample & Triton & 15.8\% & $1.63\times$ & $4.62\times$ & $1.05\times$ & $1.14\times$ \\
+MMaDA Layer ($\times 32$) & Triton & 84.2\% & $1.10\times$ & $1.13\times$ & $1.14\times$ & $1.15\times$ \\
 \hline
 \end{tabular}
 \end{table}
 
+
 \subsection{MMaDA HeadSample: Evolving the Vocabulary Head and Sampler}
 \label{sec:res-headsample}
-\paragraph{Task Description.} HeadSample (p6) takes the final hidden states of one denoising step and returns the next token sequence. It applies the final RMSNorm, projects every position onto the 134{,}656-entry vocabulary, draws a float64 Gumbel-max sample with temperature, computes the softmax confidence of the sampled token, and commits the $k$ most confident masked positions in each row. It accounts for 15.8\% of step time (Table~\ref{tab:mmada-problems}). Candidates are scored on four input configurations under the statistical contract of Section~\ref{sec:evaluator}. The Triton seed ($1.63\times$) uses an RMSNorm kernel, a tiled GEMM that writes the full logits, a two-pass sampler with one program per position, and top-$k$ by repeated argmax. We ran GPT-5.4 mini for 50 generations with and without the hint ladder (42 and 40 evaluated children), each capped at \$15.
+\paragraph{Task Description.} HeadSample (p6) turns the final hidden states of a denoising step into the next token sequence and takes 15.8\% of step time. It normalizes each position, projects it onto the 134{,}656-entry vocabulary, samples a token with float64 Gumbel-max, and commits the $k$ masked positions whose sampled tokens are most confident. The Triton seed ($1.63\times$) writes the full logits and samples them in two passes. We ran GPT-5.4 mini for 50 generations with and without hints.
 
 \paragraph{Discovery Dynamics.} Figure~\ref{fig:mmada-evolution} shows the best exact speedup by generation. With hints, the search adopted the first two rungs early. A full rewrite at generation 2 restricted the head to eligible rows ($3.47\times$), and diffs at generations 5 and 6 compacted the eligible rows and fused the sampler into a single pass ($4.32\times$). Later diffs refined this lineage to $4.45\times$ at generation 11 and $4.62\times$ at generation 25. The ladder then stayed at rung 2: no candidate sampled inside the GEMM epilogue (rung 3) before the budget ran out. Without hints, the search found a one-pass sampler on its own at generation 2 ($1.86\times$) but never restricted the LM-head GEMM to eligible rows. Its best exact program ($2.18\times$, generation 26) skips ineligible rows only in the sampler. The gap between the two runs is the cost of projecting rows that can never be committed. Both runs also produced children that draw Gumbel noise in float32. These passed the 97\% token-agreement contract and reached up to $5.85\times$, but are excluded from the exact curves. The same pattern holds for local proposers. With Qwen3-14B, hints raised the share of proposals that attempted eligible-row compaction from 0 to 47 of 49. Passing candidates, however, fell from 30 to 6 of 49, because compile failures and incorrect row indexing were common.
 
