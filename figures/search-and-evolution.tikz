@@ -8,8 +8,8 @@
 % row 1
 \node[box, fill=cyan!12]   (tri)  at (0,0)    {\textbf{Triton 3.6.0}\\[1pt]{\scriptsize\color{black!65}installed package}};
 \node[box, fill=green!12]  (task) at (3.6,0)  {\textbf{Task evaluator}\\[1pt]{\scriptsize\color{black!65}correctness + speed}};
-\node[box, fill=yellow!25] (seed) at (7.2,0)  {\textbf{Seed kernel} \quad 1$\times$\\[1pt]{\scriptsize\color{black!65}autotuned, gen 0}};
-\node[box, fill=green!8]   (best) at (10.8,0) {\textbf{Best kernel} \quad 2$\times$\\[1pt]{\scriptsize\color{black!65}best evolved program}};
+\node[box, fill=yellow!25] (seed) at (7.2,0)  {\textbf{Seed kernel} \quad \\[1pt]{\scriptsize\color{black!65}autotuned, gen 0}};
+\node[box, fill=green!8]   (best) at (10.8,0) {\textbf{Best kernel} \quad \\[1pt]{\scriptsize\color{black!65}best evolved program}};
 % row 2
 \node[box, fill=violet!12, minimum height=1.6cm, text depth=1.0cm] (skill) at (0,-2.25) {\textbf{Triton skill}};
 \node[tool] at (0,-2.3)  {triton\_doc(name)};
