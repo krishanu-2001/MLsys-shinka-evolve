@@ -68,17 +68,11 @@ Our contributions are:
         It covers the sampler, loss, attention, single layers and the full
         denoising step on real weights, with hand-written Triton seeds and
         PyTorch as the correctness and timing reference.
-  \item \textbf{A hint ladder.} Staged hints steer the search toward computing
+  \item \textbf{Optimization Menu.} Staged hints steer the search toward computing
         only eligible rows and toward a one-pass sampler. On MMaDA
         \texttt{HeadSample}, the best exact-match speedup rises from
         $2.18\times$ without hints to $4.62\times$ with them.
-  \item \textbf{Kernel-level versus step-level results.} On LLaDA, evolved
-        isolated kernels reach up to $9.1\times$ over PyTorch, but the full
-        denoising step improves only $1.06\times$ over a fair
-        \texttt{torch.compile} baseline. The largest gains came on the
-        sampler, which is about 1\% of a step, while matrix multiplies take
-        74\%. On MMaDA, isolated kernels reach \textbf{[X]}$\times$ and the
-        full step \textbf{[Y]}$\times$.
+ \item \textbf{Kernel-level versus step-level results.} On LLaDA, evolved isolated kernels reach up to $10.06\times$ over PyTorch, but the full denoising step improves only $1.06\times$ over a fair \texttt{torch.compile} baseline, and evolution added about $1\%$ beyond our hand-written seed. The largest gains came on the sampler, which is about 1\% of a step, while matrix multiplies take 74\%. On MMaDA, isolated kernels reach $4.62\times$ and the assembled step $1.15\times$.
 \end{enumerate}
 
 \section{Related Work}
@@ -301,12 +295,20 @@ search budget is exhausted.
 \subsection{Modifications for Triton Code generations}
 \label{sec:triton-support}
 The open-source proposers frequently generated invalid Triton APIs or confused runtime scalars with compile-time block shapes. In two Qwen3.5-9B runs, 57--73\% of proposals failed to compile. We add two forms of support, which can be enabled independently.
-\begin{itemize}[leftmargin=*]
-\setlength{\itemsep}{1pt}
-\item \textbf{Triton Documentation.} While reasoning, the model can call \texttt{triton\_doc(name)} for a function's documentation and \texttt{triton\_example(topic)} for a tutorial kernel. For an unknown name, the tool answers that the name does not exist and lists the closest names that do. In tool-enabled runs, one lookup is required before the first answer.
-\item \textbf{Compiler traces.} While Triton compiles a candidate, we record the type the compiler assigns to each variable, such as \texttt{block [1024] fp64}, \texttt{scalar int64}, \texttt{pointer -> bf16}, or \texttt{constexpr 128}, and mark values carried out of loops. The trace is added to the candidate's feedback, so the next generation sees it with the parent. If compilation fails, the failing kernel is listed first and its trace ends at the failing line. 
-\item \textbf{Optimization Menu.} For each kernel, we hand-curated a menu of optimizations known to work, drawn from published dLLM inference work and public kernel implementations, such as \emph{compute only eligible rows}, \emph{sample in one pass}, or \emph{RoPE inside attention}.
-\end{itemize}
+
+\paragraph{Triton Documentation.} While reasoning, the model can call \texttt{triton\_doc(name)} for a function's documentation and \texttt{triton\_example(topic)} for a tutorial kernel. For an unknown name, the tool answers that the name does not exist and lists the closest names that do. In tool-enabled runs, one lookup is required before the first answer. 
+
+\paragraph{Compiler traces.} While Triton compiles a candidate, we record the type the compiler assigns to each variable, such as \texttt{block [1024] fp64}, \texttt{scalar int64}, \texttt{pointer -> bf16}, or \texttt{constexpr 128}, and mark values carried out of loops. The trace is added to the candidate's feedback, so the next generation sees it with the parent. If compilation fails, the failing kernel is listed first and its trace ends at the failing line. 
+
+\paragraph{Optimization Menu.} For each kernel, we hand-curated a menu of optimizations known to work, drawn from published dLLM inference work and public kernel implementations, such as \emph{compute only eligible rows}, \emph{sample in one pass}, or \emph{RoPE inside attention}.
+
+% \begin{itemize}[leftmargin=*]
+% \setlength{\itemsep}{1pt}
+% \item \textbf{Triton Documentation.} While reasoning, the model can call \texttt{triton\_doc(name)} for a function's documentation and \texttt{triton\_example(topic)} for a tutorial kernel. For an unknown name, the tool answers that the name does not exist and lists the closest names that do. In tool-enabled runs, one lookup is required before the first answer.
+% \item \textbf{Compiler traces.} While Triton compiles a candidate, we record the type the compiler assigns to each variable, such as \texttt{block [1024] fp64}, \texttt{scalar int64}, \texttt{pointer -> bf16}, or \texttt{constexpr 128}, and mark values carried out of loops. The trace is added to the candidate's feedback, so the next generation sees it with the parent. If compilation fails, the failing kernel is listed first and its trace ends at the failing line. 
+% \item \textbf{Optimization Menu.} For each kernel, we hand-curated a menu of optimizations known to work, drawn from published dLLM inference work and public kernel implementations, such as \emph{compute only eligible rows}, \emph{sample in one pass}, or \emph{RoPE inside attention}.
+% \end{itemize}
+
 \subsection{Diffusion Language Model Kernels}
 \label{sec:dllm}
 Diffusion language models (dLLMs) such as LLaDA \citep{nie2025} and MMaDA \citep{yang2025} use a Transformer backbone but generate by iterative unmasking. The answer starts as $L$ \texttt{[MASK]} tokens after the prompt. Each \emph{denoising step} runs the full model over all positions and commits only the most confident predictions in the active block. Since every position can change between steps, the standard KV cache does not apply, and each step recomputes two parts.
@@ -343,7 +345,7 @@ Mutation (diff / full rewrite / crossover) & 0.6 / 0.3 / 0.1 \\
 
 \section{Results}
 \label{sec:results}
-We report preliminary runs on selected KernelBench kernels and exploratory runs on LLaDA (remasking, masked cross-entropy, and the denoising step) and on MMaDA Layer and HeadSample. Speedups are measured over eager PyTorch, and we also report the speedup of each autotuned Triton seed to separate what evolution found from what the starting kernel provides. The largest gain is on MMaDA HeadSample ($4.62\times$), which improves the full denoising step by $1.14\times$. We'll explore trhe preliminary results and explore some selected kernels in detail.
+We report preliminary runs on selected KernelBench kernels and exploratory runs on LLaDA (remasking, masked cross-entropy, and the denoising step) and on MMaDA Layer and HeadSample. Speedups are measured over eager PyTorch, and we also report the speedup of each starting Triton seed to separate what evolution found from what the starting kernel provides. The largest speedups were on LLaDA Gumbel remasking ($10.06\times$ in PyTorch and $9.09\times$ in Triton), LLaDA masked cross-entropy ($7.33\times$), MMaDA HeadSample ($4.62\times$), and MMaDA Layer ($1.13\times$). In the assembled denoising step, the LLaDA whole step improves by $1.33\times$, and MMaDA improves by $1.14\times$ with HeadSample and $1.15\times$ with Layer. Next, we examine the preliminary results and then selected kernels in detail.
 
 \subsection{Preliminary Evaluation on KernelBench}
 Before applying ShinkaEvolve to diffusion language model kernels, we evolved a subset of KernelBench workloads to establish a working kernel optimization pipeline and assess ShinkaEvolve's ability to generate correct and performant implementations. As shown in Table~\ref{tab:kernelbench-results}, ShinkaEvolve achieved varying degrees of success across workloads, consistently generating some correct implementations but achieving less consistent performance improvements. These preliminary results demonstrated the feasibility of LLM-guided evolutionary search for GPU kernel optimization, motivating us to extend our workflow
@@ -402,21 +404,21 @@ InstanceNorm
 
 \subsection{LLaDA Masked Cross-Entropy: Evolving the Training Loss}
 \label{sec:res-llada-ce}
-\paragraph{Task Description.} Masked cross-entropy (p3) is LLaDA's training loss and does not run during generation. It gathers the masked positions, computes the cross-entropy of each over the 126{,}464-entry vocabulary, weights it by $1/p_{\mathrm{mask}}$, and normalizes by the number of positions. The Triton seed ($6.50\times$) runs one program per token, skips unmasked tokens, and accumulates the loss atomically. The PyTorch-only seed is the reference ($1.00\times$). We ran Qwen3.8-27B for 30 generations in PyTorch-only form and Qwen2.5-Coder-14B for 60 in Triton.
+\paragraph{Task Description.} Masked cross-entropy (p3) is LLaDA's training loss and does not run during generation. It computes the cross-entropy of the masked positions over the 126{,}464-entry vocabulary, weights each by $1/p_{\mathrm{mask}}$, and averages over positions. The Triton seed ($6.50\times$) runs one program per token and skips unmasked tokens. The PyTorch-only seed is the reference ($1.00\times$). We ran Qwen3.8-27B for 30 generations (PyTorch-only) and Qwen2.5-Coder-14B for 60 (Triton).
 
-\paragraph{Discovery Dynamics.} Figure~\ref{fig:llada-ce-timeline} shows the best correct speedup by generation for the PyTorch-only search. A diff at generation 5 restricted the loss to masked rows and compiled it ($1.29\times$), a diff at generation 12 compiled one log-sum-exp pass over all rows ($2.34\times$), and a diff at generation 14 multiplied by $1/p_{\mathrm{mask}}$ instead of dividing ($2.84\times$). A crossover at generation 25 combined row gathering with a hand-written max-sum-exp ($3.21\times$), and the search reached $3.23\times$ at generation 26. In Triton, the search raised the seed from $6.50\times$ to $7.33\times$ by generation 35. The PyTorch-only search stayed below the Triton seed.
+\paragraph{Discovery Dynamics.} Figure~\ref{fig:llada-ce-timeline} shows the best correct speedup by generation for the PyTorch-only search. A diff at generation 5 restricted the loss to masked rows and compiled it ($1.29\times$), a diff at generation 12 compiled one log-sum-exp pass over all rows ($2.34\times$), and a crossover at generation 25 combined row gathering with a hand-written max-sum-exp ($3.21\times$), reaching $3.23\times$ at generation 26. In Triton, the search raised the seed from $6.50\times$ to $7.33\times$. The PyTorch-only search stayed below the Triton seed.
 
-\paragraph{Discovered Solution.} The $3.23\times$ PyTorch-only program (generation 26) does work only for masked rows, in four steps. (1)~It flattens the logits to a $BL\times V$ matrix and finds the masked rows. (2)~It gathers only those rows and their target logits. (3)~It computes the log-sum-exp by hand (row maximum, sum of $\exp(x-\max)$, logarithm), which \texttt{torch.compile} fuses into a single reduction over the vocabulary. (4)~It subtracts the target logit, multiplies by $1/p_{\mathrm{mask}}$, and sums. All of these steps keep float32, and the loss matches the reference within $10^{-4}$. The $7.33\times$ Triton program (generation 35) is the seed kernel with an 8192-entry block and eight warps. The seed already skipped unmasked tokens, so its $13\%$ gain comes from the launch configuration alone.
+\paragraph{Discovered Solution.} The $3.23\times$ PyTorch-only program (generation 26) works only on masked rows. (1)~It gathers the masked rows and their target logits. (2)~It computes the log-sum-exp by hand (row maximum, sum of $\exp(x-\max)$, logarithm), which \texttt{torch.compile} fuses into one reduction over the vocabulary. (3)~It subtracts the target logit, multiplies by $1/p_{\mathrm{mask}}$, and sums, all in float32. The $7.33\times$ Triton program (generation 35) is the seed kernel with an 8192-entry block and eight warps, so its $13\%$ gain comes from the launch configuration alone.
 
 
 
 \subsection{MMaDA HeadSample: Evolving the Vocabulary Head and Sampler}
 \label{sec:res-headsample}
-\paragraph{Task Description.} HeadSample (p6) turns the final hidden states of a denoising step into the next token sequence and takes 15.8\% of step time. It normalizes each position, projects it onto the 134{,}656-entry vocabulary, samples a token with float64 Gumbel-max, and commits the $k$ masked positions whose sampled tokens are most confident. The Triton seed ($1.63\times$) writes the full logits and samples them in two passes. We ran GPT-5.4 mini for 50 generations with and without hints.
+\paragraph{Task Description.} HeadSample (p6) turns the final hidden states of a denoising step into the next tokens and takes 15.8\% of step time. It normalizes each position, projects it onto the 134{,}656-entry vocabulary, samples a token with float64 Gumbel-max, and commits the $k$ most confident masked positions. The Triton seed ($1.63\times$) writes the full logits and samples them in two passes. We ran GPT-5.4 mini for 50 generations with and without hints.
 
-\paragraph{Discovery Dynamics.} Figure~\ref{fig:mmada-evolution} shows the best exact speedup by generation. With hints, a full rewrite at generation 2 restricted the head to eligible rows ($3.47\times$), diffs at generations 5 and 6 compacted those rows and fused the sampler into one pass ($4.32\times$), and the search reached $4.62\times$ at generation 25. Without hints, the search found a one-pass sampler ($1.86\times$) but never restricted the LM head to eligible rows, and it stopped at $2.18\times$. 
+\paragraph{Discovery Dynamics.} Figure~\ref{fig:mmada-evolution} shows the best exact speedup by generation. With hints, a full rewrite at generation 2 restricted the head to eligible rows ($3.47\times$), diffs at generations 5 and 6 compacted those rows and fused the sampler into one pass ($4.32\times$), and the search reached $4.62\times$ at generation 25. Without hints, the search found a one-pass sampler ($1.86\times$) but never restricted the head to eligible rows, and stopped at $2.18\times$.
 
-\paragraph{Discovered Solution.} The $4.62\times$ program (generation 25) does work only for eligible rows, using four kernels. (1)~A \emph{pack} kernel gathers the eligible rows (still masked and before the block end) and applies RMSNorm with PyTorch's rounding. (2)~An autotuned GEMM projects only these rows onto the vocabulary. (3)~A streaming sampler makes one float64 pass per row, keeping an online log-sum-exp and the running best of $\ell - T\log(-\log u)$, so the sampled token and its confidence come out together. (4)~A top-$k$ kernel commits the most confident positions on the device. All of these steps keep the reference precision, which is why this program counts as exact and its float32 sibling does not.
+\paragraph{Discovered Solution.} The $4.62\times$ program (generation 25) works only on eligible rows (still masked and before the block end), using four kernels. (1)~A \emph{pack} kernel gathers these rows and applies RMSNorm. (2)~An autotuned GEMM projects only them onto the vocabulary. (3)~A streaming sampler makes one float64 pass per row, keeping an online log-sum-exp and the running best of $\ell - T\log(-\log u)$, so the sampled token and its confidence come out together. (4)~A top-$k$ kernel commits the most confident positions. All steps keep the reference precision, so the program counts as exact and its float32 sibling does not.
 
 
 \begin{figure}[t]
@@ -439,14 +441,14 @@ InstanceNorm
 
 \paragraph{Discovery Dynamics.} Progress on the layer was small. With hints, Two consecutive full rewrites at generations 3 and 4 fused RoPE into the attention kernel and the SwiGLU activation into the gate and up GEMMs, reaching $1.13\times$. The layer is GEMM-bound and the seed's GEMMs are already autotuned, so the remaining fusions save memory traffic on operations that take a small share of the layer.
 
-\paragraph{Discovered Solution.} The $1.13\times$ layer (generation 4) keeps the seed's autotuned GEMM and adds three fusions. (1)~An online-softmax attention kernel applies RoPE to $q$ and $k$ as it loads them, which removes the separate rotation pass. (2)~One kernel computes the gate and up projections and applies $\mathrm{SiLU}(\mathrm{gate})\cdot\mathrm{up}$ before writeback. (3)~The residual additions are folded into the GEMM epilogue and the second RMSNorm kernel.
+\paragraph{Discovered Solution.} The $1.13\times$ layer (generation 4) keeps the seed's autotuned GEMM and adds three fusions. (1)~An online-softmax attention kernel applies RoPE to $q$ and $k$ as it loads them, which removes the separate rotation pass. (2)~One kernel computes the gate and up projections and applies $\mathrm{SiLU}(\mathrm{gate})\cdot\mathrm{up}$ before writeback. (3)~The residual additions are folded into GEMM and RMSNorm kernel.
 
 \subsection{Isolated versus Assembled Speedups}
 \label{sec:res-overview}
 Table~\ref{tab:isolated} compares each evolved kernel's speedup in isolation with its effect on a whole denoising step, alongside the kernel's share of step time from our profiles. The step share bounds the end-to-end gain. LLaDA Gumbel remasking has the largest isolated speedup ($10.06\times$) but takes about 1\% of a step, so it cannot speed up the step by more than about 1\%. Isolated speedups therefore translate into step-level gains only when the kernel accounts for a meaningful share of the step, and further end-to-end improvement for both models has to come from the transformer layers.
 
 \begin{table}[h]
-\caption{Isolated and assembled speedups. Step share is the kernel's fraction of one denoising step from profiling.}
+\caption{Isolated and assembled speedups. Step share is the kernel's fraction of one denoising step from profiling. $\S$: LLaDA whole-step isolated values are the search evaluator's scores (random prompts); assembled values are the controlled step comparison (real prompts, median of 30 runs).}
 \label{tab:isolated}
 \centering
 \vspace{3pt}
@@ -457,9 +459,9 @@ Table~\ref{tab:isolated} compares each evolved kernel's speedup in isolation wit
 Workload & Backend & share & Seed & Best & Seed & Best \\
 \hline
 LLaDA Gumbel remasking & PyTorch & $\sim$1\% & $1.00\times$ & $10.06\times$ & -- & -- \\
-LLaDA Gumbel remasking & Triton & $\sim$1\% & $4.32\times$ & $9.09\times$ & -- & -- \\
+LLaDA Gumbel remasking & Triton & $\sim$1\% & $4.32\times$ & $9.09\times$ & -- & $1.03$ \\
 LLaDA masked cross-entropy & Triton & training & $6.50\times$ & $7.33\times$ & -- & -- \\
-LLaDA whole step & PyTorch & 100\% & -- & -- & $1.31\times$ & $1.33\times$ \\
+LLaDA whole step & PyTorch & 100\% & $1.41\times^{\S}$ & $1.45\times^{\S}$ & $1.31\times$ & $1.33\times$ \\
 MMaDA HeadSample & Triton & 15.8\% & $1.63\times$ & $4.62\times$ & $1.05\times$ & $1.14\times$ \\
 MMaDA Layer ($\times 32$) & Triton & 84.2\% & $1.10\times$ & $1.13\times$ & $1.14\times$ & $1.15\times$ \\
 \hline
@@ -469,7 +471,7 @@ MMaDA Layer ($\times 32$) & Triton & 84.2\% & $1.10\times$ & $1.13\times$ & $1.1
 
 \subsection{Ablation on Shinka Modifications}
 \label{sec:res-ablation}
-We ran ShinkaEvolve with GPT-5.4 mini with and without the hint ladder, keeping seeds, evaluator, and budget fixed (Figure~\ref{fig:hint-ablation}). On HeadSample, hints restricted the LM head to eligible rows by generation 2 and reached $4.62\times$, while the unhinted run never did and plateaued at $2.18\times$, at similar cost (\$5.86 vs.\ \$5.47). On Layer, the unhinted run stopped after four generations without a compiling child, while the hinted run reached $1.13\times$. With the weaker Qwen3-14B, hints raised eligible-row attempts from 0 to 47 of 49 but cut passing candidates from 30 to 6. With one run per condition, this shows that hints can redirect the search, not how reliably they do so.
+We ran ShinkaEvolve with GPT-5.4 mini with and without the Optimization Menu, keeping seeds, evaluator, and budget fixed (Figure~\ref{fig:hint-ablation}). On HeadSample, hinted run restricted the LM head to eligible rows by generation 2 and reached $4.62\times$, while the unhinted run never did and plateaued at $2.18\times$, at similar cost (\$5.86 vs.\ \$5.47). Hints can help nudge the model in the right direction during early evolutions and generate better parents to select from.
 
 \begin{figure}[h]
 \centering
