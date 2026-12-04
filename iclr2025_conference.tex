@@ -3,6 +3,7 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage{url,graphicx,amsmath,array}
 \usepackage{caption}
+\usepackage{enumitem}
 \DeclareCaptionFont{eightpt}{\fontsize{8}{9.5}\selectfont}
 \usepackage{tikz}
 \usepackage{pgfplots}
@@ -45,14 +46,40 @@ Masked diffusion language models repeatedly evaluate a transformer and a vocabul
 \end{abstract}
 
 \section{Introduction}
-Masked diffusion language models such as LLaDA \citep{nie2025} and its multimodal extension MMaDA \citep{yang2025} generate by iteratively unmasking tokens. Every millisecond saved per pass is therefore saved hundreds of times per answer. 
 
-Writing such kernels by hand is slow, and LLM-guided search offers an alternative. Using evolutionary coding frameworks to keep an archive of programs and use evaluation feedback to iteratively generate and evaluate new kernels gives a more efficient and broad search for kernel improvements. We ask whether this kind of search can find faster, correct kernels for masked diffusion inference, and what helps it get there. In order to answer this question, we choose the ShinkaEvolve framework as the tool for evolving LLaDA and MMaDA kernels.
+Masked diffusion language models such as LLaDA~\citep{nie2025} and its
+multimodal extension MMaDA~\citep{yang2025} generate by iteratively
+unmasking tokens. Unlike autoregressive models, each denoising step re-runs the
+full network over every position, so a 128-token answer in our setup takes 32
+full passes, and any time saved per pass is saved on every one of them.
 
-We first apply ShinkaEvolve to 10-15 KernelBench kernels to verify ShinkaEvolve's effectiveness in improving kernels. Then, we apply ShinkaEvolve to LLaDA-8B and MMaDA-8B and make three contributions.
-\textbf{(1) Triton seeds.} We start from handwritten Triton kernels, with PyTorch as the correctness and timing reference.
-\textbf{(2) Hint ladder.} Staged hints point the search toward computing only eligible rows and toward a one-pass sampler. On MMaDA HeadSample, the best exact speedup rises from $2.18\times$ without hints to $4.62\times$ with hints.
-\textbf{(3) Kernel and step-level results.} We measure isolated kernels and assembled steps. On LLaDA we observe isolated speedups of 4.62x and assembled speedup of 1.14x. On MMaDA, we observe isolated speedups of 4.62x and assembled speedup of 1.14x.
+Writing fast GPU kernels by hand is slow. LLM-guided evolutionary search offers
+an alternative: a framework keeps an archive of programs, asks an LLM to propose
+changes, and uses correctness and timing feedback to pick which programs to
+build on. We ask whether this kind of search can find faster, correct kernels
+for masked diffusion inference, and what helps it get there. We use
+ShinkaEvolve because it is open source, runs with local models, and keeps an
+island-based archive. We first validate the pipeline on four KernelBench
+problems, then apply it to LLaDA-8B and MMaDA-8B.
+
+Our contributions are:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{A kernel-evolution setup for masked diffusion inference.}
+        It covers the sampler, loss, attention, single layers and the full
+        denoising step on real weights, with hand-written Triton seeds and
+        PyTorch as the correctness and timing reference.
+  \item \textbf{A hint ladder.} Staged hints steer the search toward computing
+        only eligible rows and toward a one-pass sampler. On MMaDA
+        \texttt{HeadSample}, the best exact-match speedup rises from
+        $2.18\times$ without hints to $4.62\times$ with them.
+  \item \textbf{Kernel-level versus step-level results.} On LLaDA, evolved
+        isolated kernels reach up to $9.1\times$ over PyTorch, but the full
+        denoising step improves only $1.06\times$ over a fair
+        \texttt{torch.compile} baseline. The largest gains came on the
+        sampler, which is about 1\% of a step, while matrix multiplies take
+        74\%. On MMaDA, isolated kernels reach \textbf{[X]}$\times$ and the
+        full step \textbf{[Y]}$\times$.
+\end{enumerate}
 
 \section{Related Work}
 \label{sec:related-work}
@@ -274,31 +301,19 @@ search budget is exhausted.
 \subsection{Modifications for Triton Code generations}
 \label{sec:triton-support}
 The open-source proposers frequently generated invalid Triton APIs or confused runtime scalars with compile-time block shapes. In two Qwen3.5-9B runs, 57--73\% of proposals failed to compile. We add two forms of support, which can be enabled independently.
-\begin{itemize}
+\begin{itemize}[leftmargin=*]
 \setlength{\itemsep}{1pt}
 \item \textbf{Triton Documentation.} While reasoning, the model can call \texttt{triton\_doc(name)} for a function's documentation and \texttt{triton\_example(topic)} for a tutorial kernel. For an unknown name, the tool answers that the name does not exist and lists the closest names that do. In tool-enabled runs, one lookup is required before the first answer.
 \item \textbf{Compiler traces.} While Triton compiles a candidate, we record the type the compiler assigns to each variable, such as \texttt{block [1024] fp64}, \texttt{scalar int64}, \texttt{pointer -> bf16}, or \texttt{constexpr 128}, and mark values carried out of loops. The trace is added to the candidate's feedback, so the next generation sees it with the parent. If compilation fails, the failing kernel is listed first and its trace ends at the failing line. 
 \item \textbf{Optimization Menu.} For each kernel, we hand-curated a menu of optimizations known to work, drawn from published dLLM inference work and public kernel implementations, such as \emph{compute only eligible rows}, \emph{sample in one pass}, or \emph{RoPE inside attention}.
 \end{itemize}
+\subsection{Diffusion Language Model Kernels}
+\label{sec:dllm}
+Diffusion language models (dLLMs) such as LLaDA \citep{nie2025} and MMaDA \citep{yang2025} use a Transformer backbone but generate by iterative unmasking. The answer starts as $L$ \texttt{[MASK]} tokens after the prompt. Each \emph{denoising step} runs the full model over all positions and commits only the most confident predictions in the active block. Since every position can change between steps, the standard KV cache does not apply, and each step recomputes two parts.
 
-% \begin{table}[!htbp]
-% \caption{Example of a hint ladder}
-% \label{tab:ladder}
-% \centering
-% \vspace{3pt}
-% \small
-% \begin{tabular}{cl>{\raggedright\arraybackslash}p{7.4cm}c}
-% \hline
-% $k$ & Rung & Idea & Due \\
-% \hline
-% 1 & Eligible rows & Run RMSNorm, LM head and sampler only for rows that can be committed & 8 \\
-% 2 & One-pass sampler & Compute the maximum, rescaled sum and Gumbel-max sample in one pass over each row & 17 \\
-% 3 & Sample in the GEMM & Sample from each logits tile in the LM-head GEMM epilogue, without storing the logits & 25 \\
-% 4 & Split vocabulary & Split each row's vocabulary across programs when few rows remain & 34 \\
-% 5 & Top-$k$ on device & Select committed positions on the GPU without host synchronization & 42 \\
-% \hline
-% \end{tabular}
-% \end{table}
+\paragraph{Layer.} The backbone is a stack of Transformer layers with full bi-directional attention, so every position attends to every other position. All positions are recomputed at every step, which makes the layers GEMM-dominated and the largest share of the step's time.
+
+\paragraph{HeadSample.} A final RMSNorm and the LM head project each position's hidden state to vocabulary logits. The sampler then draws a token for each position using Gumbel noise and assigns it a confidence, the softmax probability of the drawn token. The most confident eligible positions are committed. Reference implementations typically compute the head and sampler for every position, even though only masked positions in the active block can be committed.
 
 \section{Experimental Setup}
 \label{sec:setup}
@@ -328,7 +343,7 @@ Mutation (diff / full rewrite / crossover) & 0.6 / 0.3 / 0.1 \\
 
 \section{Results}
 \label{sec:results}
-We report preliminary runs on selected kernels from KernelBench and exploratory runs on LLaDA Layer, LLaDA HeadSample, MMaDA layer and MMaDA HeadSample. While Speedup scores are reported over eager PyTorch baselines, we also report speedups of Triton autotuned baselines from converted programs. Before a candidate is counted as correct it is passed through the evaluator's audit section.
+We report preliminary runs on selected KernelBench kernels and exploratory runs on LLaDA (remasking, masked cross-entropy, and the denoising step) and on MMaDA Layer and HeadSample. Speedups are measured over eager PyTorch, and we also report the speedup of each autotuned Triton seed to separate what evolution found from what the starting kernel provides. The largest gain is on MMaDA HeadSample ($4.62\times$), which improves the full denoising step by $1.14\times$.
 
 \subsection{Preliminary Evaluation on KernelBench}
 Before applying ShinkaEvolve to diffusion language model kernels, we evolved a subset of KernelBench workloads to establish a working kernel optimization pipeline and assess ShinkaEvolve's ability to generate correct and performant implementations. As shown in Table~\ref{tab:kernelbench-results}, ShinkaEvolve achieved varying degrees of success across workloads, consistently generating some correct implementations but achieving less consistent performance improvements. These preliminary results demonstrated the feasibility of LLM-guided evolutionary search for GPU kernel optimization, motivating us to extend our workflow
@@ -466,7 +481,7 @@ MMaDA Layer ($\times 32$) & Triton & 84.2\% & $1.10\times$ & $1.13\times$ & $1.1
 \end{table}
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\subsection{Ablation: Hint Ladder}
+\subsection{Ablation on Shinka Modifications}
 \label{sec:res-ablation}
 We ran ShinkaEvolve with GPT-5.4 mini with and without the hint ladder, keeping seeds, evaluator, and budget fixed (Figure~\ref{fig:hint-ablation}). On HeadSample, hints restricted the LM head to eligible rows by generation 2 and reached $4.62\times$, while the unhinted run never did and plateaued at $2.18\times$, at similar cost (\$5.86 vs.\ \$5.47). On Layer, the unhinted run stopped after four generations without a compiling child, while the hinted run reached $1.13\times$. With the weaker Qwen3-14B, hints raised eligible-row attempts from 0 to 47 of 49 but cut passing candidates from 30 to 6. With one run per condition, this shows that hints can redirect the search, not how reliably they do so.
 
@@ -586,7 +601,9 @@ LLaDA and MMaDA Kernel Evolution project slide decks and the
 
 \clearpage
 \appendix
-\section{Compiler Feedback Example}
+\section{Appendix}
+
+\subsection{Compiler Feedback Example}
 \label{app:trace}
 Figure~\ref{fig:triton-trace} shows the feedback returned after a failed HeadSample proposal. The trace distinguishes the runtime scalar \texttt{L} from the compile-time block size \texttt{BLOCK\_L} required by \texttt{tl.zeros}.
 
