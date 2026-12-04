@@ -1,0 +1,57 @@
+% MMaDA HeadSample strategy timeline (GPT-5.4 mini, hints). Data generated from the run database.
+% Compact version for half-width (side-by-side) figures; callouts are explained in the caption.
+% Needs in the preamble: \usepackage{pgfplots} \pgfplotsset{compat=1.17}
+\begin{tikzpicture}
+\definecolor{cDiff}{HTML}{2A78D6}\definecolor{cFull}{HTML}{EB6834}\definecolor{cCross}{HTML}{6250D6}
+\definecolor{cF32}{HTML}{C0392B}\definecolor{cFail}{HTML}{B9B8B0}\definecolor{cBest}{HTML}{1E4D2B}
+\definecolor{c1}{HTML}{1B9A6C}\definecolor{c2}{HTML}{2A78D6}\definecolor{c3}{HTML}{6250D6}
+\begin{axis}[
+  scale only axis, width=0.81\linewidth, height=4.0cm,
+  xmin=-0.6, xmax=42.5, ymin=-0.15, ymax=6.6,
+  xlabel={Generation}, ylabel={Speedup over PyTorch},
+  xtick={0,10,...,40}, ytick={0,1,...,6},
+  axis lines=left, axis line style={-}, tick align=outside, tick style={black},
+  label style={font=\footnotesize}, tick label style={font=\scriptsize},
+  legend style={at={(0.5,1.02)}, anchor=south, draw=none, legend columns=3,
+                font=\tiny, /tikz/every even column/.append style={column sep=4pt}},
+  clip=false,
+]
+% phase bands
+\fill[orange!8]  (axis cs:-0.6,-0.15) rectangle (axis cs:1.5,6.6);
+\fill[green!7]   (axis cs:1.5,-0.15)  rectangle (axis cs:5.5,6.6);
+\fill[blue!5]    (axis cs:5.5,-0.15)  rectangle (axis cs:24.5,6.6);
+\fill[violet!6]  (axis cs:24.5,-0.15) rectangle (axis cs:42.5,6.6);
+\tikzset{band/.style={font=\tiny\itshape, text=black!65, align=center}}
+\node[band] at (axis cs:3.5,0.55) {Eligible\\rows};
+\node[band] at (axis cs:15,0.45) {One-pass streaming sampler};
+\node[band] at (axis cs:33.5,0.45) {Packed RMSNorm gather};
+\draw[densely dotted, black!50] (axis cs:-0.6,1.63) -- (axis cs:42.5,1.63)
+  node[pos=1, below left, font=\tiny, text=black!60] {seed $1.63\times$};
+
+\addplot[only marks, mark=*, mark size=1.4pt, cDiff] coordinates {(4,4.206) (5,3.869) (6,4.322) (7,4.158) (9,4.245) (12,4.160) (13,4.219) (15,4.148) (19,4.336) (22,4.369) (25,4.619) (26,3.563) (27,4.453) (31,4.359) (33,3.894) (38,3.744)};
+\addlegendentry{Diff edit}
+\addplot[only marks, mark=triangle*, mark size=1.9pt, cFull] coordinates {(2,3.468) (8,4.271) (11,4.445) (14,4.173)};
+\addlegendentry{Full rewrite}
+\addlegendimage{only marks, mark=diamond*, mark size=2.5pt, cCross}
+\addlegendentry{Crossover}
+\addplot[only marks, mark=x, mark size=2.4pt, cF32, thick] coordinates {(18,5.428) (20,5.470) (21,4.625) (37,5.360) (40,4.681)};
+\addlegendentry{float32 noise (excluded)}
+\addplot[only marks, mark=x, mark size=2pt, cFail, thick] coordinates {(1,0) (3,0) (10,0) (16,0) (17,0) (23,0) (24,0) (28,0) (29,0) (30,0) (32,0) (34,0) (35,0) (36,0) (41,0) (42,0)};
+\addlegendentry{Failed (score 0)}
+\addplot[const plot, cBest, line width=1.5pt] coordinates {(0,1.626) (2,3.468) (4,4.206) (6,4.322) (11,4.445) (25,4.619) (42,4.619)};
+\addlegendentry{Best exact}
+
+% highlighted programs
+\fill[c1, draw=white, line width=0.6pt] (axis cs:2,3.468) circle (2.2pt);
+\fill[c2, draw=white, line width=0.6pt] (axis cs:6,4.322) circle (2.2pt);
+\fill[c3, draw=white, line width=0.6pt] (axis cs:25,4.619) circle (2.2pt);
+\fill[cF32, draw=white, line width=0.6pt] (axis cs:39,5.855) circle (2.2pt);
+
+% numbered markers (explained in the caption)
+\tikzset{num/.style={circle, draw=#1, fill=white, text=#1, font=\tiny\bfseries, inner sep=0.6pt, line width=0.5pt}}
+\node[num=c1, left=1.5pt] at (axis cs:2,3.468) {1};
+\node[num=c2, above=1.5pt] at (axis cs:6,4.322) {2};
+\node[num=c3, above=1.5pt] at (axis cs:25,4.619) {3};
+\node[font=\tiny, text=cF32, anchor=east] at (axis cs:38.5,5.855) {float32, not exact};
+\end{axis}
+\end{tikzpicture}

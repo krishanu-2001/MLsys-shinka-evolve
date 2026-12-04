@@ -1,0 +1,60 @@
+% LLaDA masked cross-entropy evolution timeline (values transcribed from the matplotlib figure)
+% Compact version for half-width (side-by-side) figures; callouts are explained in the caption.
+% Needs in the preamble: \usepackage{pgfplots} \pgfplotsset{compat=1.17}
+\begin{tikzpicture}
+\definecolor{cDiff}{HTML}{4C72D9}\definecolor{cFull}{HTML}{E07B39}\definecolor{cCross}{HTML}{6A4CC9}
+\definecolor{cBest}{HTML}{5A3010}\definecolor{cFail}{HTML}{B5B5B5}
+\definecolor{c1}{HTML}{3E8E5A}\definecolor{c2}{HTML}{2F5FD0}\definecolor{c3}{HTML}{6A4CC9}\definecolor{c4}{HTML}{B8561C}
+\begin{axis}[
+  scale only axis, width=0.81\linewidth, height=4.0cm,
+  xmin=-0.6, xmax=31.5, ymin=-0.1, ymax=3.75,
+  xlabel={Generation}, ylabel={Speedup over PyTorch},
+  xtick={0,5,...,30}, ytick={0,0.5,...,3.5},
+  yticklabel style={/pgf/number format/fixed, /pgf/number format/precision=1, /pgf/number format/fixed zerofill},
+  axis lines=left, axis line style={-}, tick align=outside, tick style={black},
+  label style={font=\footnotesize}, tick label style={font=\scriptsize},
+  legend style={at={(0.5,1.02)}, anchor=south, draw=none, legend columns=3,
+                font=\tiny, /tikz/every even column/.append style={column sep=4pt}},
+  clip=false,
+]
+% phase bands
+\fill[orange!8]  (axis cs:-0.6,-0.1) rectangle (axis cs:4.5,3.75);
+\fill[green!6]   (axis cs:4.5,-0.1)  rectangle (axis cs:11.5,3.75);
+\fill[blue!5]    (axis cs:11.5,-0.1) rectangle (axis cs:24.5,3.75);
+\fill[violet!6]  (axis cs:24.5,-0.1) rectangle (axis cs:31.5,3.75);
+\tikzset{band/.style={font=\tiny\itshape, text=black!65, align=center}}
+\node[band] at (axis cs:2,0.35) {Seed};
+\node[band] at (axis cs:8,0.35) {Mask-only\\logsumexp};
+\node[band] at (axis cs:18,0.35) {Compiled logsumexp,\\gather masked};
+\node[band] at (axis cs:28,0.35) {Masked rows +\\max-sum-exp};
+% seed reference
+\draw[densely dotted, black!50] (axis cs:-0.6,1) -- (axis cs:31.5,1)
+  node[pos=1, above left, font=\tiny, text=black!60] {seed $1.00\times$};
+
+\addplot[only marks, mark=*, mark size=1.4pt, cDiff] coordinates {
+  (2,0.80) (3,0.82) (7,0.80) (8,0.78) (11,0.78) (15,1.28) (16,2.35) (17,2.49) (20,2.62) (24,1.57) (26,3.23) (28,3.20)};
+\addlegendentry{Diff edit}
+\addplot[only marks, mark=triangle*, mark size=1.9pt, cFull] coordinates {(4,0.76) (6,0.79) (13,1.22)};
+\addlegendentry{Full rewrite}
+\addlegendimage{only marks, mark=diamond*, mark size=2.6pt, cCross}
+\addlegendentry{Crossover}
+\addplot[only marks, mark=x, mark size=2.4pt, cFail, thick] coordinates {(1,0) (9,0) (10,0) (22,0) (23,0) (27,0) (30,0)};
+\addlegendentry{Failed (score 0)}
+\addplot[const plot, cBest, line width=1.6pt] coordinates {
+  (0,1.00) (5,1.29) (12,2.34) (14,2.84) (25,3.21) (26,3.23) (31.5,3.23)};
+\addlegendentry{Best so far}
+
+% highlighted new bests
+\fill[c1, draw=white, line width=0.6pt] (axis cs:5,1.29) circle (2.2pt);
+\fill[c2, draw=white, line width=0.6pt] (axis cs:12,2.34) circle (2.2pt);
+\fill[c3, draw=white, line width=0.6pt] (axis cs:14,2.84) circle (2.2pt);
+\fill[c4, draw=white, line width=0.6pt] (axis cs:25,3.21) circle (2.2pt);
+
+% numbered markers (explained in the caption)
+\tikzset{num/.style={circle, draw=#1, fill=white, text=#1, font=\tiny\bfseries, inner sep=0.6pt, line width=0.5pt}}
+\node[num=c1, above left=1pt] at (axis cs:5,1.29) {1};
+\node[num=c2, above left=1pt] at (axis cs:12,2.34) {2};
+\node[num=c3, above left=1pt] at (axis cs:14,2.84) {3};
+\node[num=c4, above left=1pt] at (axis cs:25,3.21) {4};
+\end{axis}
+\end{tikzpicture}
