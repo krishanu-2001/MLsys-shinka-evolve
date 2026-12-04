@@ -343,7 +343,7 @@ Mutation (diff / full rewrite / crossover) & 0.6 / 0.3 / 0.1 \\
 
 \section{Results}
 \label{sec:results}
-We report preliminary runs on selected KernelBench kernels and exploratory runs on LLaDA (remasking, masked cross-entropy, and the denoising step) and on MMaDA Layer and HeadSample. Speedups are measured over eager PyTorch, and we also report the speedup of each autotuned Triton seed to separate what evolution found from what the starting kernel provides. The largest gain is on MMaDA HeadSample ($4.62\times$), which improves the full denoising step by $1.14\times$.
+We report preliminary runs on selected KernelBench kernels and exploratory runs on LLaDA (remasking, masked cross-entropy, and the denoising step) and on MMaDA Layer and HeadSample. Speedups are measured over eager PyTorch, and we also report the speedup of each autotuned Triton seed to separate what evolution found from what the starting kernel provides. The largest gain is on MMaDA HeadSample ($4.62\times$), which improves the full denoising step by $1.14\times$. We'll explore trhe preliminary results and explore some selected kernels in detail.
 
 \subsection{Preliminary Evaluation on KernelBench}
 Before applying ShinkaEvolve to diffusion language model kernels, we evolved a subset of KernelBench workloads to establish a working kernel optimization pipeline and assess ShinkaEvolve's ability to generate correct and performant implementations. As shown in Table~\ref{tab:kernelbench-results}, ShinkaEvolve achieved varying degrees of success across workloads, consistently generating some correct implementations but achieving less consistent performance improvements. These preliminary results demonstrated the feasibility of LLM-guided evolutionary search for GPU kernel optimization, motivating us to extend our workflow
@@ -393,20 +393,20 @@ InstanceNorm
 & $\mathbf{2.47\times}$ & 11/46 & 32
 & $1.00\times$ & 2/48 & 2 \\
 
-Max reduction
-& $1.98\times$ & 8/45 & 41
-& -- & -- & -- \\
+% Max reduction
+% & $1.98\times$ & 8/45 & 41
+% & -- & -- & -- \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{LLaDA: Evolving Remasking and the Denoising Step}
-\label{sec:res-llada}
-\paragraph{Task Description.} For LLaDA we evolve the greedy and Gumbel remasking samplers, masked cross-entropy, and layer-level operations in isolation, and then a whole denoising step with real LLaDA-8B weights (Section~\ref{sec:workloads}).
+\subsection{LLaDA Masked Cross-Entropy: Evolving the Training Loss}
+\label{sec:res-llada-ce}
+\paragraph{Task Description.} Masked cross-entropy (p3) is LLaDA's training loss and does not run during generation. It gathers the masked positions, computes the cross-entropy of each over the 126{,}464-entry vocabulary, weights it by $1/p_{\mathrm{mask}}$, and normalizes by the number of positions. The Triton seed ($6.50\times$) runs one program per token, skips unmasked tokens, and accumulates the loss atomically. The PyTorch-only seed is the reference ($1.00\times$). We ran Qwen3.8-27B for 30 generations in PyTorch-only form and Qwen2.5-Coder-14B for 60 in Triton.
 
-\paragraph{Discovery Dynamics.} Gumbel remasking improved the most. Evolved PyTorch reached $10.06\times$ over the reference, and evolved Triton $9.09\times$ from a $4.32\times$ seed. Masked cross-entropy improved from $6.50\times$ to $7.33\times$. It applies to training rather than inference. Layer-level candidates showed little improvement over their seeds, mirroring the MMaDA Layer result.
+\paragraph{Discovery Dynamics.} Figure~\ref{fig:llada-ce-timeline} shows the best correct speedup by generation for the PyTorch-only search. A diff at generation 5 restricted the loss to masked rows and compiled it ($1.29\times$), a diff at generation 12 compiled one log-sum-exp pass over all rows ($2.34\times$), and a diff at generation 14 multiplied by $1/p_{\mathrm{mask}}$ instead of dividing ($2.84\times$). A crossover at generation 25 combined row gathering with a hand-written max-sum-exp ($3.21\times$), and the search reached $3.23\times$ at generation 26. In Triton, the search raised the seed from $6.50\times$ to $7.33\times$ by generation 35. The PyTorch-only search stayed below the Triton seed.
 
-\paragraph{Discovered Solution.} Like the MMaDA head, the evolved Gumbel sampler skips rows that cannot be committed. In LLaDA, however, sampling accounts for only about 1\% of a step, so the gain in the isolated sampler barely changes step latency. The whole-step improvement comes instead from restricting the vocabulary head to the active block (Section~\ref{sec:res-step}).
+\paragraph{Discovered Solution.} The $3.23\times$ PyTorch-only program (generation 26) does work only for masked rows, in four steps. (1)~It flattens the logits to a $BL\times V$ matrix and finds the masked rows. (2)~It gathers only those rows and their target logits. (3)~It computes the log-sum-exp by hand (row maximum, sum of $\exp(x-\max)$, logarithm), which \texttt{torch.compile} fuses into a single reduction over the vocabulary. (4)~It subtracts the target logit, multiplies by $1/p_{\mathrm{mask}}$, and sums. All of these steps keep float32, and the loss matches the reference within $10^{-4}$. The $7.33\times$ Triton program (generation 35) is the seed kernel with an 8192-entry block and eight warps. The seed already skipped unmasked tokens, so its $13\%$ gain comes from the launch configuration alone.
 
 
 
@@ -416,26 +416,14 @@ Max reduction
 
 \paragraph{Discovery Dynamics.} Figure~\ref{fig:mmada-evolution} shows the best exact speedup by generation. With hints, a full rewrite at generation 2 restricted the head to eligible rows ($3.47\times$), diffs at generations 5 and 6 compacted those rows and fused the sampler into one pass ($4.32\times$), and the search reached $4.62\times$ at generation 25. Without hints, the search found a one-pass sampler ($1.86\times$) but never restricted the LM head to eligible rows, and it stopped at $2.18\times$. 
 
-% \begin{figure}[t]
-% \centering\captionsetup{font=eightpt}
-% \begin{minipage}[b]{0.49\linewidth}\centering
-% \includegraphics[height=4.6cm]{figures/llada-denoising.png}
-% \caption{MMaDA HeadSample search with GPT-5.4 mini: best exact speedup over PyTorch by generation. Red crosses mark float32 Gumbel candidates, which are excluded.}
-% \label{fig:mmada-evolution}
-% \end{minipage}\hfill
-% \begin{minipage}[b]{0.49\linewidth}\centering
-% \includegraphics[height=4.6cm]{figures/mmada-headsample-latency.png}
-% \caption{Latency of the MMaDA vocabulary head and sampler inside an assembled denoising step (Section~\ref{sec:res-step}). Lower is better.}
-% \label{fig:mmada-head-latency}
-% \end{minipage}
-% \end{figure}
+\paragraph{Discovered Solution.} The $4.62\times$ program (generation 25) does work only for eligible rows, using four kernels. (1)~A \emph{pack} kernel gathers the eligible rows (still masked and before the block end) and applies RMSNorm with PyTorch's rounding. (2)~An autotuned GEMM projects only these rows onto the vocabulary. (3)~A streaming sampler makes one float64 pass per row, keeping an online log-sum-exp and the running best of $\ell - T\log(-\log u)$, so the sampled token and its confidence come out together. (4)~A top-$k$ kernel commits the most confident positions on the device. All of these steps keep the reference precision, which is why this program counts as exact and its float32 sibling does not.
 
 
 \begin{figure}[t]
 \centering
 \begin{minipage}[b]{0.49\linewidth}\centering
 \includegraphics[width=\linewidth]{figures/llada-ce-timeline.pdf}
-\caption{LLaDA HeadSample search with Qwen3-14B. Best $3.23\times$ at generation 26.}
+\caption{LLaDA masked cross-entropy search with Qwen3.8-27B: Best $3.23\times$ at generation 26.}
 \label{fig:llada-ce-timeline}
 \end{minipage}\hfill
 \begin{minipage}[b]{0.49\linewidth}\centering
@@ -444,8 +432,6 @@ Max reduction
 \label{fig:mmada-evolution}
 \end{minipage}
 \end{figure}
-
-\paragraph{Discovered Solution.} The $4.62\times$ program (generation 25) does work only for eligible rows, using four kernels. (1)~A \emph{pack} kernel gathers the eligible rows (still masked and before the block end) and applies RMSNorm with PyTorch's rounding. (2)~An autotuned GEMM projects only these rows onto the vocabulary. (3)~A streaming sampler makes one float64 pass per row, keeping an online log-sum-exp and the running best of $\ell - T\log(-\log u)$, so the sampled token and its confidence come out together. (4)~A top-$k$ kernel commits the most confident positions on the device. All of these steps keep the reference precision, which is why this program counts as exact and its float32 sibling does not.
 
 \subsection{MMaDA Layer: Evolving a Transformer Layer}
 \label{sec:res-layer}
@@ -492,67 +478,69 @@ We ran ShinkaEvolve with GPT-5.4 mini with and without the hint ladder, keeping 
 \label{fig:hint-ablation}
 \end{figure}
 
-\subsection{Search Dynamics Across Runs}
-\label{sec:res-dynamics}
-We analyze how the search operated across the MMaDA Layer and HeadSample runs: which parents it selected (Table~\ref{tab:parents}) and which mutation operators produced progress (Table~\ref{tab:mutation}). All runs use the same selection rule and operator probabilities, so these results describe behavior under one configuration rather than compare alternatives.
+% \subsection{Search Dynamics Across Runs}
+% \label{sec:res-dynamics}
+% We analyze how the search operated across the MMaDA Layer and HeadSample runs: which parents it selected (Table~\ref{tab:parents}) and which mutation operators produced progress (Table~\ref{tab:mutation}). All runs use the same selection rule and operator probabilities, so these results describe behavior under one configuration rather than compare alternatives.
 
-\paragraph{Parent Selection.} Parents are drawn by weighted sampling (Equation~\ref{eq:parent}, $\lambda=10$, two islands). Table~\ref{tab:parents} summarizes six representative runs.
+% \paragraph{Parent Selection.} Parents are drawn by weighted sampling (Equation~\ref{eq:parent}, $\lambda=10$, two islands). Table~\ref{tab:parents} summarizes six representative runs.
 
-\begin{table}[!htbp]
-\caption{Parent selection in six MMaDA runs. \emph{Parent rank} is the parent's position among all correct programs that existed before the child's generation (approximate, since selection is per island and proposals run in parallel). \emph{From best} counts children whose parent was the current best program. \emph{Improved} counts correct children more than 2\% faster than their parent, split by whether the parent was the current best. Qwen scores are not corrected for timing interference.}
-\label{tab:parents}
-\centering
-\vspace{3pt}
-\small
-\begin{tabular}{lrrrrrr}
-\hline
- & & Distinct & Median & From & \multicolumn{2}{c}{Improved} \\
-Run & Children & parents & parent rank & best & best parent & other parent \\
-\hline
-GPT-5.4 mini, p6, hints & 42 & 21 & 3.5 & 11 & 3/11 & 8/31 \\
-GPT-5.4 mini, p6, no hints & 40 & 12 & 2 & 12 & 3/12 & 4/28 \\
-GPT-5.4 mini, p5, hints & 14 & 4 & 1.5 & 7 & 1/7 & 0/7 \\
-Qwen3-14B, p6, hints & 49 & 7 & 2 & 11 & 1/11 & 4/38 \\
-Qwen3-14B, p6, no hints & 49 & 20 & 4 & 10 & 1/10 & 7/39 \\
-Qwen3.5-9B, p6 & 49 & 5 & 1 & 31 & 2/31 & 1/18 \\
-\hline
-\end{tabular}
-\end{table}
+% \begin{table}[!htbp]
+% \caption{Parent selection in six MMaDA runs. \emph{Parent rank} is the parent's position among all correct programs that existed before the child's generation (approximate, since selection is per island and proposals run in parallel). \emph{From best} counts children whose parent was the current best program. \emph{Improved} counts correct children more than 2\% faster than their parent, split by whether the parent was the current best. Qwen scores are not corrected for timing interference.}
+% \label{tab:parents}
+% \centering
+% \vspace{3pt}
+% \small
+% \begin{tabular}{lrrrrrr}
+% \hline
+%  & & Distinct & Median & From & \multicolumn{2}{c}{Improved} \\
+% Run & Children & parents & parent rank & best & best parent & other parent \\
+% \hline
+% GPT-5.4 mini, p6, hints & 42 & 21 & 3.5 & 11 & 3/11 & 8/31 \\
+% GPT-5.4 mini, p6, no hints & 40 & 12 & 2 & 12 & 3/12 & 4/28 \\
+% GPT-5.4 mini, p5, hints & 14 & 4 & 1.5 & 7 & 1/7 & 0/7 \\
+% Qwen3-14B, p6, hints & 49 & 7 & 2 & 11 & 1/11 & 4/38 \\
+% Qwen3-14B, p6, no hints & 49 & 20 & 4 & 10 & 1/10 & 7/39 \\
+% Qwen3.5-9B, p6 & 49 & 5 & 1 & 31 & 2/31 & 1/18 \\
+% \hline
+% \end{tabular}
+% \end{table}
 
-Selection concentrated on strong programs without collapsing onto one of them. The median parent ranked among the top four, but the current best produced only 20--30\% of children in most runs, because the $1/(1+n_i)$ term down-weights programs that already have children and the second island maintains a separate population. Improvements usually came from parents other than the best. In the hinted GPT-5.4 mini run, 8 of the 11 improvements came from parents other than the current best, and the $4.62\times$ program descends from a $4.34\times$ parent that was not the best when it was selected. Diversity depended on the proposer more than on the selection settings. The hinted GPT-5.4 mini run used 21 distinct parents, whereas Qwen3.5-9B, which produced few correct children, drew 31 of 49 children from its current best and behaved almost like hill-climbing. Finally, selection uses the search score rather than exactness. After the first float32 Gumbel program appeared, float32 programs were the parent of 9 of the next 24 children with hints and 10 of 16 without, spending budget on lineages that cannot be reported. Gating the selection score on exactness would remove this, and a comparison of selection strategies is left to the controlled study (Section~\ref{sec:design}).
+% Selection concentrated on strong programs without collapsing onto one of them. The median parent ranked among the top four, but the current best produced only 20--30\% of children in most runs, because the $1/(1+n_i)$ term down-weights programs that already have children and the second island maintains a separate population. Improvements usually came from parents other than the best. In the hinted GPT-5.4 mini run, 8 of the 11 improvements came from parents other than the current best, and the $4.62\times$ program descends from a $4.34\times$ parent that was not the best when it was selected. Diversity depended on the proposer more than on the selection settings. The hinted GPT-5.4 mini run used 21 distinct parents, whereas Qwen3.5-9B, which produced few correct children, drew 31 of 49 children from its current best and behaved almost like hill-climbing. Finally, selection uses the search score rather than exactness. After the first float32 Gumbel program appeared, float32 programs were the parent of 9 of the next 24 children with hints and 10 of 16 without, spending budget on lineages that cannot be reported. Gating the selection score on exactness would remove this, and a comparison of selection strategies is left to the controlled study (Section~\ref{sec:design}).
 
-\paragraph{Mutation Types.} Each child is produced by a diff edit, a full rewrite, or a crossover, sampled with probabilities 0.6 / 0.3 / 0.1 (0.3 / 0.6 / 0.1 for Qwen3.5-9B). Table~\ref{tab:mutation} gives the outcome of each operator.
+% \paragraph{Mutation Types.} Each child is produced by a diff edit, a full rewrite, or a crossover, sampled with probabilities 0.6 / 0.3 / 0.1 (0.3 / 0.6 / 0.1 for Qwen3.5-9B). Table~\ref{tab:mutation} gives the outcome of each operator.
 
-\begin{table}[!htbp]
-\caption{MMaDA Layer and HeadSample children by mutation operator. \emph{Improved} counts correct children more than 2\% faster than their parent. \emph{New best} counts exact children that beat the run's previous best by more than 2\%. Lines is the median number of changed lines in the HeadSample runs (hints on / off). Diffs that failed to apply are not stored. Local runs pool Qwen3.5-9B, Qwen3-14B, and Qwen2.5-Coder-14B.}
-\label{tab:mutation}
-\centering
-\vspace{3pt}
-\small
-\begin{tabular}{llrrrrr}
-\hline
-Proposer & Operator & Children & Correct & Improved & New best & Lines \\
-\hline
-GPT-5.4 mini & Diff & 57 & 31 (54\%) & 16 & 6 & 17 / 25 \\
-GPT-5.4 mini & Full rewrite & 33 & 9 (27\%) & 3 & 3 & 93 / 141 \\
-GPT-5.4 mini & Crossover & 9 & 3 (33\%) & 0 & 0 & 148 / 68 \\
-Local Qwen & Diff & 356 & 59 (17\%) & 18 & 10 & -- \\
-Local Qwen & Full rewrite & 485 & 22 (5\%) & 5 & 4 & -- \\
-Local Qwen & Crossover & 112 & 10 (9\%) & 3 & 0 & -- \\
-\hline
-\end{tabular}
-\end{table}
+% \begin{table}[!htbp]
+% \caption{MMaDA Layer and HeadSample children by mutation operator. \emph{Improved} counts correct children more than 2\% faster than their parent. \emph{New best} counts exact children that beat the run's previous best by more than 2\%. Lines is the median number of changed lines in the HeadSample runs (hints on / off). Diffs that failed to apply are not stored. Local runs pool Qwen3.5-9B, Qwen3-14B, and Qwen2.5-Coder-14B.}
+% \label{tab:mutation}
+% \centering
+% \vspace{3pt}
+% \small
+% \begin{tabular}{llrrrrr}
+% \hline
+% Proposer & Operator & Children & Correct & Improved & New best & Lines \\
+% \hline
+% GPT-5.4 mini & Diff & 57 & 31 (54\%) & 16 & 6 & 17 / 25 \\
+% GPT-5.4 mini & Full rewrite & 33 & 9 (27\%) & 3 & 3 & 93 / 141 \\
+% GPT-5.4 mini & Crossover & 9 & 3 (33\%) & 0 & 0 & 148 / 68 \\
+% Local Qwen & Diff & 356 & 59 (17\%) & 18 & 10 & -- \\
+% Local Qwen & Full rewrite & 485 & 22 (5\%) & 5 & 4 & -- \\
+% Local Qwen & Crossover & 112 & 10 (9\%) & 3 & 0 & -- \\
+% \hline
+% \end{tabular}
+% \end{table}
 
-\emph{Diff edits.} Diffs were the most reliable operator and carried almost all progress. With GPT-5.4 mini, 54\% of applied diffs were correct, against 17\% for the local models. Each changed a median of 17--25 lines. Every exact HeadSample finalist was reached through diffs. The $4.62\times$ program results from five consecutive diffs that compact eligible rows (generation 5), fuse the sampler into one pass (generation 6), stream the best logit (generations 13 and 19), and pack the RMSNorm gather (generation 25). Each hint-ladder rung arrived as a single diff whose name matched the hint, such as \texttt{compute\_only\_eligible\_rows} for Qwen3-14B. Diffs were also how reduced-precision shortcuts entered: the float32 Gumbel children were small edits to exact parents. Their main failure was compilation (5 of 25 diffs with hints, 13 of 24 without). Weaker models also used diffs mostly to tune constants. For Qwen3-14B without hints, 8 of 19 correct diffs changed only numeric literals.
+% \emph{Diff edits.} Diffs were the most reliable operator and carried almost all progress. With GPT-5.4 mini, 54\% of applied diffs were correct, against 17\% for the local models. Each changed a median of 17--25 lines. Every exact HeadSample finalist was reached through diffs. The $4.62\times$ program results from five consecutive diffs that compact eligible rows (generation 5), fuse the sampler into one pass (generation 6), stream the best logit (generations 13 and 19), and pack the RMSNorm gather (generation 25). Each hint-ladder rung arrived as a single diff whose name matched the hint, such as \texttt{compute\_only\_eligible\_rows} for Qwen3-14B. Diffs were also how reduced-precision shortcuts entered: the float32 Gumbel children were small edits to exact parents. Their main failure was compilation (5 of 25 diffs with hints, 13 of 24 without). Weaker models also used diffs mostly to tune constants. For Qwen3-14B without hints, 8 of 19 correct diffs changed only numeric literals.
 
-\emph{Full rewrites.} Rewrites produced the jumps that require restructuring several kernels at once. With hints, a rewrite at generation 2 first restricted HeadSample to eligible rows ($3.47\times$), and a rewrite at generation 11 reached $4.45\times$. Two consecutive rewrites produced the best Layer kernel ($1.13\times$) by fusing RoPE into attention and SwiGLU into the gate and up GEMMs. Rewrites were costly and fragile, however. Only 27\% were correct with GPT-5.4 mini and 5\% with the local models, none of the 11 hints-off GPT-5.4 mini rewrites compiled, and the median proposal took 270--400 s against 190--240 s for diffs. Qwen3.5-9B, which was configured to favor rewrites because its diffs often failed to apply, mostly produced rewrites that failed static checks or correctness.
+% \emph{Full rewrites.} Rewrites produced the jumps that require restructuring several kernels at once. With hints, a rewrite at generation 2 first restricted HeadSample to eligible rows ($3.47\times$), and a rewrite at generation 11 reached $4.45\times$. Two consecutive rewrites produced the best Layer kernel ($1.13\times$) by fusing RoPE into attention and SwiGLU into the gate and up GEMMs. Rewrites were costly and fragile, however. Only 27\% were correct with GPT-5.4 mini and 5\% with the local models, none of the 11 hints-off GPT-5.4 mini rewrites compiled, and the median proposal took 270--400 s against 190--240 s for diffs. Qwen3.5-9B, which was configured to favor rewrites because its diffs often failed to apply, mostly produced rewrites that failed static checks or correctness.
 
-\emph{Crossovers.} No crossover improved on its parent by more than 2\%, and none set a new best. With hints, all four GPT-5.4 mini crossovers failed to compile, and Qwen2.5-Coder-14B produced no correct crossover in 46 attempts. Crossovers still played a role. The best hints-off program ($2.18\times$) descends from two consecutive crossover children (generations 15 and 20) that matched their parents' speed, so recombination preserved candidates that a later diff improved. Crossover was sampled for only 10\% of children (nine with GPT-5.4 mini), so these observations are anecdotal.
+% \emph{Crossovers.} No crossover improved on its parent by more than 2\%, and none set a new best. With hints, all four GPT-5.4 mini crossovers failed to compile, and Qwen2.5-Coder-14B produced no correct crossover in 46 attempts. Crossovers still played a role. The best hints-off program ($2.18\times$) descends from two consecutive crossover children (generations 15 and 20) that matched their parents' speed, so recombination preserved candidates that a later diff improved. Crossover was sampled for only 10\% of children (nine with GPT-5.4 mini), so these observations are anecdotal.
 
-% \section{Correctness and reproducibility}
-% The MMaDA evaluator accepted some candidates that computed Gumbel scores in float32 because it allowed up to 3\% sampled-token disagreement. Those candidates reached $5.85\times$ in isolated timing. The exact result in Table~\ref{tab:isolated} uses the reference precision contract. Eligible-row selection also needs to follow the reference predicate. In LLaDA the predicate permits masked positions anywhere before the block end, so restricting the search to the current block requires the invariant that all preceding positions are already committed.
+% % \section{Correctness and reproducibility}
+% % The MMaDA evaluator accepted some candidates that computed Gumbel scores in float32 because it allowed up to 3\% sampled-token disagreement. Those candidates reached $5.85\times$ in isolated timing. The exact result in Table~\ref{tab:isolated} uses the reference precision contract. Eligible-row selection also needs to follow the reference predicate. In LLaDA the predicate permits masked positions anywhere before the block end, so restricting the search to the current block requires the invariant that all preceding positions are already committed.
 
-% The LLaDA repository records search trajectories and contains the evaluation harness and slide source. The slide specifies 30 timing trials for the real-weight step while the checked-in harness uses 20 in its whole-step function. The expected whole-step finalist files are absent from the reviewed snapshot. MMaDA numbers are reported from project slides, with no MMaDA run artifacts in that snapshot. The assembled figures describe representative single steps on one GPU and leave full-generation latency and performance across shapes and devices open.
+% % The LLaDA repository records search trajectories and contains the evaluation harness and slide source. The slide specifies 30 timing trials for the real-weight step while the checked-in harness uses 20 in its whole-step function. The expected whole-step finalist files are absent from the reviewed snapshot. MMaDA numbers are reported from project slides, with no MMaDA run artifacts in that snapshot. The assembled figures describe representative single steps on one GPU and leave full-generation latency and performance across shapes and devices open.
+
+
 
 \section{Conclusion}
 In these exploratory runs, LLM-guided search found substantial savings in the vocabulary head or sampler. The largest gains came from not computing rows that cannot be committed. The evolved LLaDA Gumbel sampler reached $10.06\times$, and the MMaDA head and sampler reached $4.62\times$ over PyTorch ($2.8\times$ over its Triton seed) by projecting only eligible rows and sampling in a single float64 pass. Layer kernels, which are dominated by already-tuned GEMMs, improved by only a few percent.
